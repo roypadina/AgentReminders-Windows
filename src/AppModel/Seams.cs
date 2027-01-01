@@ -12,7 +12,6 @@ internal interface INotifications
 internal interface IWindows
 {
     void OpenMain();
-    void ShowInFileExplorer(string path);
     void ShowOutput(string path);
     void Copy(string text);
 }
@@ -53,7 +52,6 @@ internal sealed class NoApp : INotifications, IWindows, IAppLauncher, ICommandRu
     public void Sound() { }
     public void Announce(string text) { }
     public void OpenMain() { }
-    public void ShowInFileExplorer(string path) { }
     public void ShowOutput(string path) { }
     public void Copy(string text) { }
     public bool IsInstalled(Launcher launcher) => launcher == Launcher.Powershell;

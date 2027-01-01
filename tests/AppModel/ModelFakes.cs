@@ -31,7 +31,6 @@ internal sealed class ModelFakes : IAppLauncher, ICommandRunner, IPhone, IWindow
     }
     public Task<bool> Send(PhoneEvent message) { Pushes.Add(message); return Task.FromResult(true); }
     public void OpenMain() { }
-    public void ShowInFileExplorer(string path) { }
     public void ShowOutput(string path) { }
     public void Copy(string text) => Clipboard.Add(text);
     public void Show(PopupView view) => LastView = view;

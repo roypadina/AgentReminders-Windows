@@ -113,7 +113,6 @@ internal sealed partial class Store
     }
 
     internal void OpenMain() => windows.OpenMain();
-    internal void ShowInFileExplorer(string path) => windows.ShowInFileExplorer(path);
     internal void CopyIDs(IEnumerable<string> ids) => windows.Copy(string.Join('\n', ids));
 
     internal string? Add(Reminder draft)

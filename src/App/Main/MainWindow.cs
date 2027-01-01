@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Threading;
 using PadinaDesign;
@@ -13,9 +12,6 @@ internal sealed class MainWindows(Store store, IHostActions host) : IMainWindows
     private PDWindow? editor;
     private EditorRequest? pending;
     private bool closing, queued;
-
-    [ModuleInitializer]
-    internal static void Register() => Parts.Windows = (store, host) => new MainWindows(store, host);
 
     public void ShowMain(string? select = null)
     {

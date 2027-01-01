@@ -35,7 +35,6 @@ public sealed class MainWindowsTests
             Assert.All(ids, id => Assert.NotNull(store.Reminder(id)));
             Assert.True(view.Press(Key.Y, ModifierKeys.Control, onList: false, editingText: false));
             Assert.All(ids, id => Assert.Null(store.Reminder(id)));
-            Assert.IsType<MainWindows>(Parts.Windows(store, host));
         });
     }
 

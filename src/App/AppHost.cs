@@ -53,7 +53,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
                 throw new IOException(store.FileProblem);
 
             popups.Attach(store);
-            windows = Parts.Windows(store, this);
+            windows = new MainWindows(store, this);
             kit = new(app, this, store, isOwnCopy);
             tray = new(store, this, kit);
             signIn = isOwnCopy ? CleanUp.SignIn() : null;
@@ -282,22 +282,6 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     }
 
     public (string Path, bool OnPath) CommandLine => (UserPath.CommandPath, UserPath.Found());
-
-    public string? ChooseFolder(Window? owner)
-    {
-        var dialog = new OpenFolderDialog { Title = "Choose a folder" };
-        return FileWindow.Show(dialog, owner ?? Front) ? dialog.FolderName : null;
-    }
-
-    public void ShowInFileExplorer(string path)
-    {
-        CleanUp.Try("could not open File Explorer", () =>
-        {
-            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "explorer.exe"));
-            start.ArgumentList.Add("/select," + path);
-            using var process = Process.Start(start);
-        });
-    }
 
     public void ShowOutput(string path)
     {
