@@ -13,11 +13,11 @@ Twin compares against `87b107d6d74db0869fed3ecab18ec9e49af64541`. The maintainer
 | Ghostty launcher | – | 2027-01-01 | not for Windows: the Mac launcher depends on macOS terminal integration |
 | cmux launcher | – | 2027-01-01 | not for Windows: the Mac launcher targets the macOS app |
 | Test vectors from the Mac code, and one agents' guide for both systems | `53fa58e` | 2027-01-01 | done `e3fc712` |
-| Notification History: every pop-up with what happened to it, and its buttons | `a46d368`, `341398c`, `d4bafa9`, `f629bbe` | 2027-01-01 | to do |
+| Notification History: every pop-up with what happened to it, and its buttons | `a46d368`, `341398c`, `d4bafa9`, `f629bbe`, `532f18a`, `01d7153`, `d27e6e7` | 2027-01-01 | to do |
 | Test vectors: counted runs, marks during a launch, Windows line ends | `a2827a9`, `eb8e564`, `c674f3b` | 2027-01-01 | done `34bda30` |
 | The app never waits long for a command that holds the reminders file, and says when a click was refused | `e323d62`, `f92795c` | 2027-01-01 | done `711fd88` |
 | Automatic runs: decided again at their turn, told apart after a quit, one run per planned time | `4d1a051`, `4703836`, `5e40ae2`, `8dd195a` | 2027-01-01 | done `711fd88` |
-| After a quit, a due command that was started by hand says that its result is not known | `4d1a051` | 2027-01-01 | to do |
+| After a quit, a due command that was started by hand says that its result is not known | `4d1a051` | 2027-01-01 | done `4ed6774` |
 | Undo never takes back what came after it | `17ba882` | 2027-01-01 | done `711fd88` |
 | Save, Run Now and the menus act on the newest reminder; Exit asks first | `587d0a2` | 2027-01-01 | done `30bb3d6` |
 | Pop-ups: nothing moves under the mouse, and nothing happens unseen | `150dd68` | 2027-01-01 | done `30bb3d6` |

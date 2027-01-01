@@ -1,18 +1,12 @@
 # Agent Reminders for Windows
 
-> **In development, no release yet.** What follows describes the first beta.
-
 Agent Reminders is a Windows tray app for reminders that bring your coding sessions back. When you ask Claude Code or Codex to check something later, it can save a reminder with a prompt. When the reminder is due, you can resume the session, start a new one, or copy the prompt into a session you already have open. You can also schedule ordinary reminders and PowerShell commands.
-
-<!-- Add Windows screenshots here after the first beta is ready. -->
 
 ## Install
 
-The first beta is for **Windows 11 x64**. Setup installs for your account, needs no administrator rights and includes the .NET runtime.
+Download [**AgentReminders-Setup.exe**](https://github.com/roypadina/AgentReminders-Windows/releases/latest/download/AgentReminders-Setup.exe) and run it on 64-bit Windows 11. What is new is in the [release notes](https://github.com/roypadina/AgentReminders-Windows/releases/latest). Setup installs for your account, needs no administrator rights and includes the .NET runtime.
 
-<!-- Add the setup download link here after the first beta is published. -->
-
-The setup file is not signed yet. Windows may show “Windows protected your PC”. If you trust the download, choose **More info**, then **Run anyway**. Smart App Control can block the app completely. Compare the SHA-256 of your setup file with the hash in its release notes when those are available.
+This is a beta and the setup file is not signed yet. Windows may show “Windows protected your PC”. If you trust the download, choose **More info**, then **Run anyway**. Smart App Control can block the app completely. The SHA-256 of the file is in the release notes. To check the download, run this in PowerShell and compare:
 
 ```powershell
 (Get-FileHash "$HOME\Downloads\AgentReminders-Setup.exe").Hash.ToLower()
@@ -34,6 +28,8 @@ agent-reminders setup status
 ```
 
 Run the setup command for the agent you use. Claude Code gets a skill under `$env:CLAUDE_CONFIG_DIR\skills\agent-reminders` (by default, under `$HOME\.claude`). Codex gets a marked section in `AGENTS.md` under `$env:CODEX_HOME` (by default, `$HOME\.codex`). Start a new session and ask the agent to check something later.
+
+In a folder that Codex does not trust, Codex cannot show its question for approval, so it cannot save the reminder there. Start it with `codex -a on-request` to get the question.
 
 Use a UTF-8 file with `--prompt-file` to keep quotes and line breaks intact across shells. For example, from the folder where you want a new session to open:
 
@@ -82,3 +78,7 @@ dotnet run --project tests/Windows --no-build
 ```
 
 The installer is `out\setup\AgentReminders-Setup.exe`. Publish to an empty folder for each build. See [CONTRIBUTING.md](CONTRIBUTING.md) for contributions and [LICENSE](LICENSE) for the MIT license.
+
+## Support
+
+[Support the project on Ko-fi](https://ko-fi.com/roypadina).
