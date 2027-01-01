@@ -29,7 +29,7 @@ internal static class AboutWindow
                 Buttons(new PDButton("Request a feature", feature, "Open the feature request form"),
                     new PDButton("Contribute", () => AppHost.Open(KitParts.Repository + "/blob/main/CONTRIBUTING.md"), "How to help, on GitHub"))),
             Hairline(),
-            Center("Updates by PadinaKit.\n© Roy Padina · MIT", PDFont.Caption, PDColor.SecondaryInk)).Margin(24);
+            Center("Updates by PadinaKit.\n© Roy Padina · MIT", PDFont.Caption, PDColor.SecondaryInk)).Margin(24, 24, 24, 24);
     }
 
     private static FrameworkElement Buttons(params UIElement[] buttons) => new PDFlow(8, buttons) { HorizontalAlignment = HorizontalAlignment.Center };

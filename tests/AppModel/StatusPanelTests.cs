@@ -3,6 +3,28 @@ namespace AgentReminders.Tests;
 public sealed class StatusPanelTests
 {
     [Fact]
+    public void DuePillsKeepTheFullWordsAndTheirSymbols()
+    {
+        using var store = Fixtures.SampleStore(new Clock());
+        var panel = new StatusPanelView().Content(store);
+        Assert.Equal(3, panel.UpcomingCount);
+        Assert.Collection(panel.Due,
+            row => Check(row, "Was due 1d 1h ago", "bell.badge", "checkmark"),
+            row => Check(row, "Was due 2h 10m ago", "bell.badge", "play.fill"),
+            row => Check(row, "Launch failed", "exclamationmark.triangle", "arrow.clockwise"),
+            row => Check(row, "Due now", "bell.badge", "play.fill"));
+
+        static void Check(PanelRow row, string label, string statusSymbol, string actionSymbol)
+        {
+            var pill = Assert.Single(row.Row.Pills);
+            Assert.Equal(label, pill.Label);
+            Assert.Null(pill.Short);
+            Assert.Equal(statusSymbol, row.StatusSymbol);
+            Assert.Equal(actionSymbol, row.Action.Symbol);
+        }
+    }
+
+    [Fact]
     public void ShowsFirstFiveUpcomingAndAnUndoLineForTenSeconds()
     {
         var clock = new Clock();

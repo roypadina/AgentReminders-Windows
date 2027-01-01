@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using PadinaDesign;
 using static PadinaDesign.PD;
@@ -9,8 +10,6 @@ namespace AgentReminders.App;
 /// <summary>Windows controls and model content, drawn from fixture reminders. The kit makes each picture inert.</summary>
 internal static class GuidePictures
 {
-    private static void Nothing() { }
-
     internal static FrameworkElement AgentsSet() => Picture(new Border
     {
         Width = 470,
@@ -29,66 +28,64 @@ internal static class GuidePictures
         var content = new StatusPanel(Fixtures.SampleStore(), _ => { }, () => [])
         {
             Width = StatusPanel.PanelWidth,
-            Height = 450,
-            Background = Application.Current.TryFindResource(PDColor.Window) as Brush,
-        };
+            Height = StatusPanel.PanelHeight,
+        }.Color(StatusPanel.BackgroundProperty, PDColor.Window);
         return Picture(content);
     }
 
     internal static FrameworkElement Resume()
     {
-        var store = Fixtures.SampleStore();
+        using var store = Fixtures.SampleStore();
         return Picture(Popup(store, AlertItem.Due(store.Reminder("1a2b3c4d")!), PopupStyle.Capsule, open: true));
     }
 
     internal static FrameworkElement Snooze()
     {
-        var store = Fixtures.SampleStore();
-        var snooze = new PDGroup("Snooze", [.. Menus.Snooze(true, true).Where(e => !e.Separator)
-            .Select(e => new PDBlock(Text(e.Title, PDFont.Body)))]);
-        return Picture(H(10, Popup(store, AlertItem.Due(store.Reminder("3c4d5e6f")!), PopupStyle.Hairline), snooze));
+        using var store = Fixtures.SampleStore();
+        var popup = Popup(store, AlertItem.Due(store.Reminder("3c4d5e6f")!), PopupStyle.Hairline);
+        var options = popup.View.Content!.Buttons.Single(button => button.Kind == ActionKind.SnoozeOptions).Menu!;
+        // A real ContextMenu cannot stand inside a page, so its words do.
+        return Picture(H(10, popup, new PDGroup("Snooze", [.. options.Where(entry => !entry.Separator)
+            .Select(entry => new PDBlock(Text(entry.Title, PDFont.Body)))])));
     }
 
     internal static FrameworkElement Ladder()
     {
-        var store = Fixtures.SampleStore();
-        var returned = store.Reminder("5e1a7c90")!;
-        var group = Fixtures.GroupStore(count: 2);
-        var grouped = PDPopupGroup.MakeContent("2 reminders due", group.Due.Select(r =>
+        using var store = Fixtures.SampleStore();
+        store.Change(null, reminders =>
         {
-            var content = NotificationContent.Card(group, AlertItem.Due(r), PopupStyle.Hairline, row: true);
-            return new PDPopupGroupRow(StatusPanel.Sign(content.Tone, content.Symbol), content.Title, content.Place ?? "");
-        }));
+            var index = reminders.FindIndex(r => r.Id == "5e1a7c90");
+            reminders[index] = reminders[index] with { SnoozedUntil = store.Now.Plus(-20) };
+        });
+        using var group = Fixtures.GroupStore(count: 2);
+        group.Panels.Sync();
         return Picture(V(8,
             Illustration("Comes due", "Capsule", Popup(store, AlertItem.Due(store.Reminder("1a2b3c4d")!), PopupStyle.Capsule)),
-            Illustration("Comes back", "Hairline", Popup(store, AlertItem.Due(returned), PopupStyle.Hairline)),
-            Illustration("Several due", "One card", grouped)));
+            Illustration("Comes back", "Hairline", Popup(store, AlertItem.Due(store.Reminder("5e1a7c90")!), PopupStyle.Hairline)),
+            Illustration("Several due", "One card", Popup(group.Panels.View))));
     }
 
     internal static FrameworkElement Editor()
     {
         var store = Fixtures.SampleStore();
-        var sample = new EditorModel(store, new(Template: store.Reminder("3c4d5e6f")));
-        var times = new PDFlow(5, [.. Remind.Quick.Select(time => new PDButton(EditorModel.QuickTitle(time), Nothing, "", small: true))]);
-        var actions = new PDRadios<ReminderAction>("Action",
-            Enum.GetValues<ReminderAction>().Select(action => new PDRadios<ReminderAction>.Option(action, EditorModel.ActionTitle(action))),
-            ReminderAction.Resume, _ => { });
-        return Picture(new PDPane(new PDGroup(sample.Heading,
-            new PDField("Title", sample.Draft.Title, _ => { }),
-            new PDLine("When", Remind.Label(sample.Draft.DueAt, store.Now, store.Calendar), Icon(PDGlyph.Clock, 14)),
-            new PDBlock(times), new PDBlock(actions))) { Width = 455 });
+        return Picture(new ReminderEditor(store, new(Template: store.Reminder("3c4d5e6f")), _ => { })
+        {
+            Width = 620,
+            Height = 480,
+        }.Color(ReminderEditor.BackgroundProperty, PDColor.Window));
     }
 
-    internal static FrameworkElement Agents() => Picture(new PDPane(new PDGroup("Command line",
-        new PDLine("agent-reminders", "On PATH", Icon(PDGlyph.Check, 14))),
-        new PDGroup("Set Up Agents",
-            new PDLine("Claude Code", "Skill installed", Icon(PDGlyph.Check, 14)),
-            new PDLine("Codex", "Add a note to AGENTS.md", new PDButton("Install", Nothing, "", small: true))),
-        new PDGroup("Automatic Runs", new PDToggle("Allow automatic runs", false, _ => { }, SettingsPages.AutomaticRunsCaption))) { Width = 490 });
+    internal static FrameworkElement Agents()
+    {
+        var settings = new SettingsViews(Fixtures.EmptyStore(), new GuideHost(), SettingsPage.Agents).Root;
+        settings.Width = 690;
+        settings.Height = 345;
+        return Picture(settings);
+    }
 
     internal static FrameworkElement Automatic()
     {
-        var store = Fixtures.AutomationStore();
+        using var store = Fixtures.AutomationStore();
         return Picture(V(8,
             Popup(store, new(Guid.Empty, NoticeKind.Ran, store.Reminder("c0de0005")), PopupStyle.Capsule),
             Popup(store, AlertItem.Due(store.Reminder("c0de0004")!), PopupStyle.Hairline)));
@@ -96,7 +93,7 @@ internal static class GuidePictures
 
     internal static FrameworkElement Phone()
     {
-        var store = Fixtures.AutomationStore();
+        using var store = Fixtures.AutomationStore();
         return Picture(V(8,
             PhoneNotice(Ntfy.For(store.Reminder("c0de0004")!, Ntfy.Event.Due), "now"),
             PhoneNotice(Ntfy.For(store.Reminder("c0de0005")!, Ntfy.Event.Ran), "2m ago")));
@@ -109,26 +106,46 @@ internal static class GuidePictures
     private static FrameworkElement Illustration(string label, string style, FrameworkElement view) =>
         Fill(view, left: V(2, Text(label, PDFont.Title), Text(style, PDFont.Meta, PDColor.SecondaryInk)).Margin(0, 0, 12));
 
-    private static FrameworkElement Popup(Store store, AlertItem item, PopupStyle style, bool open = false)
+    private static AlertPanel Popup(Store store, AlertItem item, PopupStyle style, bool open = false) =>
+        Popup(new(item, style, style == PopupStyle.Hairline || open, NotificationContent.Card(store, item, style), []));
+
+    private static AlertPanel Popup(PopupView view)
     {
-        var content = NotificationContent.Card(store, item, style);
-        return PDPopup.MakeContent(new(StatusPanel.Sign(content.Tone, content.Symbol), content.Headline ?? content.Title)
-        {
-            Look = style == PopupStyle.Capsule ? PDPopupLook.Capsule : PDPopupLook.Hairline,
-            Role = StatusPanel.Role(content.Tone),
-            Text = Look.Line(content.Place ?? content.Title, content.Subtitle) ?? "",
-            Note = content.Quote ?? "",
-            Pill = new PDPill(content.State, "", StatusPanel.Role(content.Tone)),
-            Buttons = content.Buttons.Select(button => new PDPopupButton(button.Label, Nothing,
-                button.Prominent ? PDButtonKind.Filled : PDButtonKind.Quiet,
-                Items: button.Menu?.Select(entry => StatusItem.Render(entry, _ => { })).ToArray(), Keeps: true)).ToArray(),
-        }, expanded: open);
+        var popup = new AlertPanel((_, _) => { }, _ => { }, _ => { }, (_, _, _) => { });
+        popup.Show(view);
+        return popup;
     }
 
-    private static FrameworkElement Picture(FrameworkElement art) => new Viewbox
+    private static FrameworkElement Picture(FrameworkElement art)
     {
-        Child = art, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
-        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-        Margin = new Thickness(10),
-    };
+        var picture = new Viewbox
+        {
+            Child = art, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(10), IsHitTestVisible = false,
+        };
+        // The real editor normally focuses the title when loaded. Keep the keys on the guide.
+        picture.PreviewGotKeyboardFocus += (_, e) => e.Handled = true;
+        KeyboardNavigation.SetTabNavigation(picture, KeyboardNavigationMode.None);
+        KeyboardNavigation.SetDirectionalNavigation(picture, KeyboardNavigationMode.None);
+        KeyboardNavigation.SetControlTabNavigation(picture, KeyboardNavigationMode.None);
+        return picture;
+    }
+
+    private sealed class GuideHost : IHostActions
+    {
+        public (string Path, bool OnPath) CommandLine => (AgentSetup.CliPath, true);
+        public bool StartsWithWindows { get; set; }
+        public void ShowWelcome() { }
+        public void ShowGuide() { }
+        public void ShowWhatsNew() { }
+        public void ShowAgentGuide() { }
+        public void ShowAbout() { }
+        public void ReportBug() { }
+        public void RequestFeature() { }
+        public void CheckForUpdates() { }
+        public void Quit() { }
+        public FrameworkElement? UpdateSettings() => null;
+        public FrameworkElement? UsageSettings() => null;
+    }
 }

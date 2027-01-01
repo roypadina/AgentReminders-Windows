@@ -3,9 +3,9 @@ namespace AgentReminders;
 internal sealed record HeaderChip(string Label, int Count, Tone Tone);
 internal sealed record PanelHeader(string Sentence, ValueList<HeaderChip> Chips, string? Paused);
 internal sealed record PanelFact(string Label, string Value);
-internal sealed record PanelRow(ReminderRow Row, ActionButton Action, ActionButton? Done, string? Step, bool Expanded,
+internal sealed record PanelRow(ReminderRow Row, string StatusSymbol, ActionButton Action, ActionButton? Done, string? Step, bool Expanded,
     ValueList<PanelFact> Facts, ValueList<MenuEntry> Menu, ValueList<ActionButton> Details);
-internal sealed record PanelContent(PanelHeader Header, ValueList<PanelRow> Due, ValueList<ReminderRow> Upcoming, int MoreUpcoming,
+internal sealed record PanelContent(PanelHeader Header, ValueList<PanelRow> Due, ValueList<ReminderRow> Upcoming, int UpcomingCount, int MoreUpcoming,
     string? UndoLine, string? CopyConfirmation, string? FileProblem, EmptyList? Empty);
 
 internal sealed class StatusPanelView
@@ -32,7 +32,7 @@ internal sealed class StatusPanelView
             Place = Look.Summary(r.Effective, store.Home),
             Kind = r.SnoozedUntil is not null ? "Snoozed" : Look.ActionLabel(r),
         }).ToValueList();
-        return new(header, rows, next, Math.Max(0, upcoming.Length - 5), store.UndoLine,
+        return new(header, rows, next, upcoming.Length, Math.Max(0, upcoming.Length - 5), store.UndoLine,
             store.UndoLine is null && store.Feedback == Store.CopyFeedback.Menu ? Store.CopyForAgentConfirmation : null,
             FileBanner(store), total == 0 ? new("No reminders", "Your agents add them with agent-reminders add, or add one yourself.",
                 [new("New Reminder", ActionKind.New, !store.ChangesOff)]) : null);
@@ -49,9 +49,12 @@ internal sealed class StatusPanelView
         var late = store.LateNote(r);
         var when = Look.DueLine(r, store.Now);
         var ago = when == "now" ? when : when[8..];
-        var pill = failure is not null ? Look.Failed(run) : late is not null
-            ? new(late, Tone.Turn, r.AppliedRule is null ? "Not run automatically" : "Late")
-            : new(when == "now" ? "Due now" : char.ToUpperInvariant(when[0]) + when[1..], Tone.Turn, ago);
+        var (pill, statusSymbol) = (failure, late) switch
+        {
+            (not null, _) => (Look.Failed(run) with { Short = null }, "exclamationmark.triangle"),
+            (_, not null) => (new Pill(late, Tone.Turn), "clock.badge.exclamationmark"),
+            _ => (new Pill(when == "now" ? "Due now" : "Was" + when[3..], Tone.Turn), "bell.badge"),
+        };
         var row = new ReminderRow(r.Id, r.Title, Look.ActionLabel(run), Look.Symbol(run), failure is null ? Tone.Turn : Tone.Fix,
             failure is not null || late is not null ? ago : "", failure is not null || plain && r.Notes.Length > 0 ? null : Look.Summary(run, store.Home),
             failure?.Message ?? (plain && r.Notes.Length > 0 ? Look.Line(Look.Extras(r), Look.Context(run, store.Home)) : Look.Extras(r)),
@@ -64,11 +67,17 @@ internal sealed class StatusPanelView
                 ReminderAction.Command => "Run the command",
                 _ => "Do it, then mark it done",
             };
-        var done = new ActionButton("Done", ActionKind.Done, !store.ChangesOff, Prominent: plain && first, Tip: "Mark as Done: it happened");
+        var done = new ActionButton("Done", ActionKind.Done, !store.ChangesOff, Prominent: plain && first,
+            Tip: "Mark as Done: it happened", Symbol: "checkmark");
+        var action = plain ? done : NotificationContent.RunButton(store, r, shortTitle: true, prominent: first) with
+        {
+            Symbol = store.Launching.Contains(r.Id) || store.RunningAutomatically(r.Id) ? "hourglass"
+                : failure is not null ? "arrow.clockwise" : "play.fill",
+        };
         var facts = new PanelFact?[] { failure is null ? null : new("Failed", failure.Message), late is null ? null : new("Late", late),
             new("Due", when == "now" ? "Now" : Remind.Label(r.FireAt, store.Now, store.Calendar)),
             new(plain ? "Notes" : "Runs", plain && r.Notes.Length > 0 ? r.Notes : Look.Context(run, store.Home)) }.OfType<PanelFact>().ToValueList();
-        return new(row, plain ? done : NotificationContent.RunButton(store, r, shortTitle: true, prominent: first),
+        return new(row, statusSymbol, action,
             plain ? null : done, first ? step : null, expanded, facts, Menus.Reminder(store, r, primary: false),
             [new("Show Details", ActionKind.Details), new("Snooze", ActionKind.Snooze, !store.ChangesOff),
              new("Dismiss", ActionKind.Dismiss, !store.ChangesOff)]);
