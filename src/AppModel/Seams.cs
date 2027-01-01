@@ -19,16 +19,12 @@ internal interface IWindows
 
 internal sealed record LaunchRequest(LaunchSettings Settings, bool Automatic, string? Unavailable, string? NewSessionID);
 
-internal interface ILauncher
+/// <summary>Starts a reminder's session. Core's `ILauncher` opens the terminal for a finished plan; <see cref="AppLauncher"/> joins the two.</summary>
+internal interface IAppLauncher
 {
     bool IsInstalled(Launcher launcher);
     // The adapter throws LaunchError for a preflight refusal. A failed start returns the display error.
     Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request);
-}
-
-internal interface ICommandRunner
-{
-    Task<(int Status, bool TimedOut)> Run(string command, string cwd, string log);
 }
 
 internal enum PhoneKind { Due, Ran, Failed, Expired, Test }
@@ -49,7 +45,7 @@ internal interface ITimers
     void Next(DateTimeOffset? at, Action? callback);
 }
 
-internal sealed class NoApp : INotifications, IWindows, ILauncher, ICommandRunner, IPhone, ISecretStore, ITimers
+internal sealed class NoApp : INotifications, IWindows, IAppLauncher, ICommandRunner, IPhone, ISecretStore, ITimers
 {
     internal static readonly NoApp Shared = new();
     public void Show(PopupView view) { }
@@ -63,8 +59,7 @@ internal sealed class NoApp : INotifications, IWindows, ILauncher, ICommandRunne
     public bool IsInstalled(Launcher launcher) => launcher == Launcher.Powershell;
     public Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request) =>
         Task.FromResult<(string?, string)>(("The launcher is unavailable.", ""));
-    public Task<(int Status, bool TimedOut)> Run(string command, string cwd, string log) =>
-        Task.FromResult((-1, false));
+    public Task<CommandResult> Run(string command, string cwd, string log) => Task.FromResult(new CommandResult(-1, false));
     public Task<bool> Send(PhoneEvent message) => Task.FromResult(false);
     public string Get(string name) => "";
     public bool Set(string name, string value) => true;

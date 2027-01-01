@@ -25,8 +25,8 @@ public sealed class FolderWatchTests
                 if (store.Reminder(r.Id)?.Status == ReminderStatus.Done) changed.TrySetResult();
             };
             cli.Mutate(data => data.Reminders = [data.Reminders[0].Closed(ReminderStatus.Done, "cli", clock.Now)]);
-            await changed.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(OperatingSystem.IsWindows() ? 8 : 30));
             Assert.Equal(ReminderStatus.Done, store.Reminder(r.Id)!.Status);
-        }, TimeSpan.FromSeconds(10));
+        }, TimeSpan.FromSeconds(OperatingSystem.IsWindows() ? 10 : 40));  // file events of a Mac can take their time
     }
 }

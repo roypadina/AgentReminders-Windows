@@ -19,10 +19,10 @@ internal sealed partial class Store : IDisposable
     internal const string CopyForAgentTip = "Copy a prompt for an agent session that is already running";
     internal const string CopyForAgentConfirmation = "Copied. Paste it into an agent's session.";
     internal const string BusyMessage = "reminders.json is busy; nothing was changed, try again";
-    internal const string TokenKey = "ntfyToken", FallbackKey = "ntfyFallbackURL";
+    internal const string TokenKey = NtfyConfig.TokenName, FallbackKey = NtfyConfig.FallbackName;
 
     private readonly IClock clock;
-    private readonly ILauncher launcher;
+    private readonly IAppLauncher launcher;
     private readonly ICommandRunner commands;
     private readonly IPhone phone;
     private readonly IWindows windows;
@@ -44,7 +44,7 @@ internal sealed partial class Store : IDisposable
     private long revision, undoRevision;
 
     internal Store(ReminderStore file, Mode mode, bool foreign, Prefs? prefs = null, IClock? clock = null,
-        ILauncher? launcher = null, ICommandRunner? commands = null, IPhone? phone = null, ISecretStore? secrets = null,
+        IAppLauncher? launcher = null, ICommandRunner? commands = null, IPhone? phone = null, ISecretStore? secrets = null,
         IWindows? windows = null, INotifications? notifications = null, ITimers? timers = null,
         TimeZoneInfo? calendar = null, string? home = null, string? binary = null)
     {

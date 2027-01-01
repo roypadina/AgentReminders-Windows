@@ -27,7 +27,8 @@ internal sealed class CommandRunner : ICommandRunner
     internal static ValueList<string> Line(string command, string cwd, IReadOnlyDictionary<string, string> env)
     {
         if (!OperatingSystem.IsWindows()) return ["/bin/sh", "-c", command];
-        return [PowerShell(env, cwd), "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", EncodedCommand(command)];
+        // Text: with an encoded command Windows PowerShell 5.1 writes errors and progress as XML otherwise.
+        return [PowerShell(env, cwd), "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", EncodedCommand(command)];
     }
 
     internal static string EncodedCommand(string command)
@@ -35,6 +36,8 @@ internal sealed class CommandRunner : ICommandRunner
         // An inner UTF-8 encoding keeps an 8 KB command below the Windows argument limit after PowerShell's UTF-16 encoding.
         var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(command));
         var script = $$"""
+            $ProgressPreference = 'SilentlyContinue'
+            if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }
             [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
             $OutputEncoding = [Console]::OutputEncoding
             $code = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{{encoded}}'))

@@ -1,7 +1,6 @@
 namespace AgentReminders;
 
 internal enum LateUnit { Minutes, Hours, Days }
-internal sealed record RecentSession(string SessionID, string? Title, string? Cwd, DateTimeOffset ModifiedAt);
 
 internal sealed class EditorModel
 {
@@ -10,7 +9,7 @@ internal sealed class EditorModel
     private readonly Reminder opened;
     internal Reminder Draft { get; private set; }
     internal string? Refusal { get; private set; }
-    internal ValueList<RecentSession> Recents { get; }
+    internal ValueList<ClaudeSessions.RecentSession> Recents { get; }
     internal Reminder? Original => request.ReminderID is { } id ? store.Reminder(id) : null;
     internal bool ReadOnly => Original is { Status: not ReminderStatus.Scheduled };
     internal string Heading => Original is null ? "New Reminder" : ReadOnly ? "Reminder" : "Edit Reminder";
@@ -35,7 +34,7 @@ internal sealed class EditorModel
         ? "The phone gets the title, the kind of action, the folder's name and how late — never the prompt or the command."
         : "Nothing goes to the phone until you add a topic in Settings › Phone.";
 
-    internal EditorModel(Store store, EditorRequest request, IEnumerable<RecentSession>? recent = null)
+    internal EditorModel(Store store, EditorRequest request, IEnumerable<ClaudeSessions.RecentSession>? recent = null)
     {
         (this.store, this.request) = (store, request);
         var now = store.CurrentTime;
@@ -95,13 +94,13 @@ internal sealed class EditorModel
     internal void RemoveRule(int index) =>
         Update(r => r with { LateRules = r.LateRules.Where((_, i) => i != index).ToValueList() });
 
-    internal string RecentTitle(RecentSession s)
+    internal string RecentTitle(ClaudeSessions.RecentSession s)
     {
         var folder = s.Cwd is { } cwd ? Look.Abbreviate(cwd, store.Home) : "?";
         return $"{s.Title ?? Text.Prefix(s.SessionID, 8)} — {folder} — {When.FiresIn(s.ModifiedAt, store.CurrentTime)} ago";
     }
 
-    internal void PickRecent(RecentSession s)
+    internal void PickRecent(ClaudeSessions.RecentSession s)
     {
         if (ShowRecents) Update(r => r with { SessionID = s.SessionID, Cwd = s.Cwd is { } cwd ? Look.Abbreviate(cwd, store.Home) : null });
     }

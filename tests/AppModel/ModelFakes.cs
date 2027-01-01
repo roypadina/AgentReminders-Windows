@@ -1,6 +1,6 @@
 namespace AgentReminders.Tests;
 
-internal sealed class ModelFakes : ILauncher, ICommandRunner, IPhone, IWindows, INotifications, ITimers, ISecretStore
+internal sealed class ModelFakes : IAppLauncher, ICommandRunner, IPhone, IWindows, INotifications, ITimers, ISecretStore
 {
     internal List<(Reminder Reminder, LaunchRequest Request)> Launches { get; } = [];
     internal List<PhoneEvent> Pushes { get; } = [];
@@ -24,8 +24,11 @@ internal sealed class ModelFakes : ILauncher, ICommandRunner, IPhone, IWindows, 
         Launches.Add((r, request));
         return OnLaunch?.Invoke(r, request) ?? Task.FromResult<(string?, string)>((null, ""));
     }
-    public Task<(int Status, bool TimedOut)> Run(string command, string cwd, string log) =>
-        OnCommand?.Invoke(command, cwd, log) ?? Task.FromResult((0, false));
+    public async Task<CommandResult> Run(string command, string cwd, string log)
+    {
+        var (status, timedOut) = OnCommand is null ? (0, false) : await OnCommand(command, cwd, log);
+        return new(status, timedOut);
+    }
     public Task<bool> Send(PhoneEvent message) { Pushes.Add(message); return Task.FromResult(true); }
     public void OpenMain() { }
     public void ShowInFileExplorer(string path) { }

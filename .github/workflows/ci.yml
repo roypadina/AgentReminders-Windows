@@ -39,6 +39,7 @@ jobs:
         shell: pwsh
         # Until the app itself is here: the parts without a window.
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true  # else only the last build counts
           if (Test-Path src/App/Program.cs) { dotnet build AgentReminders.slnx -v q } else { dotnet build tests/Core -v q; dotnet build tests/AppModel -v q; dotnet build src/Cli -v q }
 
       - name: Core tests

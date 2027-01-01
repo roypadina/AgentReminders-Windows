@@ -100,7 +100,7 @@ public sealed class EditorModelTests
         var clock = new Clock();
         var fakes = new ModelFakes();
         using var store = fakes.Store(new(null), clock, Store.Mode.Fixture, home: folder.Path);
-        var session = new RecentSession(Fixtures.SessionA, "Made-up session", folder.Path, clock.Now.Plus(-90));
+        var session = new ClaudeSessions.RecentSession(Fixtures.SessionA, folder.Path, "Made-up session", clock.Now.Plus(-90));
         var editor = new EditorModel(store, new(), [session]);
         editor.AddRule();
         editor.AddRule();
