@@ -1,0 +1,203 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+
+namespace AgentReminders;
+
+internal interface ILauncher
+{
+    bool IsInstalled(Launcher launcher);
+    Task<(string? Error, string Note)> Launch(LaunchPlan plan);
+}
+
+/// <summary>Writes the run before opening a window. Only agent-run can confirm the agent started.</summary>
+internal sealed class TerminalLauncher(string runsDir, string? program = null) : ILauncher
+{
+    private static readonly TimeSpan Keep = TimeSpan.FromDays(7);
+    internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(15);
+    internal Func<IReadOnlyDictionary<string, string>> UserEnvironment { get; init; } = AgentRun.UserEnvironment;
+
+    public bool IsInstalled(Launcher launcher) => launcher switch
+    {
+        Launcher.Powershell or Launcher.Custom => true,
+        Launcher.WindowsTerminal => WindowsTerminal(UserEnvironment()) is not null,
+        Launcher.Vscode => Code(UserEnvironment()) is not null,
+        _ => false,
+    };
+
+    public Task<(string? Error, string Note)> Launch(LaunchPlan plan) => Task.Run(async () =>
+    {
+        var error = await Open(plan);
+        return (error, error is null && plan.Focus == OpenFocus.Keep && plan.Launcher == Launcher.Powershell ? " (not shown)" : "");
+    });
+
+    private async Task<string?> Open(LaunchPlan plan)
+    {
+        if (AgentRun.Flaw(plan, plan.RunID, runsDir) is { } flaw) return $"Couldn't write the run files: {flaw}";
+        var env = new Dictionary<string, string>(UserEnvironment(), StringComparer.OrdinalIgnoreCase);
+        ValueList<string> line;
+        try
+        {
+            line = Line(plan, env);
+            if (plan.Launcher != Launcher.Vscode) _ = plan.Line(plan.PromptText);
+        }
+        catch (Exception e) when (e is LaunchError or IOException or UnauthorizedAccessException or ArgumentException) { return e.Message; }
+
+        try
+        {
+            Files.MakeFolder(runsDir);
+            RemoveOldRuns(runsDir, DateTimeOffset.UtcNow);
+            // Publish the record last. An incomplete run is never started, even if a window is already open.
+            if (!Files.Claim(plan.PromptPath, Encoding.UTF8.GetBytes(plan.PromptText))
+                || !Files.Claim(AgentRun.RecordPath(runsDir, plan.RunID), Json.Bytes(plan.ToJson(), JsonStyle.Pretties)))
+                return "Couldn't write the run files: this run was launched already";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"Couldn't write the run files: {e.Message}"; }
+
+        try
+        {
+            if (plan.Launcher == Launcher.Vscode)
+            {
+                // The extension owns this session and does not run agent-run. The link fills in the prompt without submitting it.
+                using var folder = Process.Start(StartedProgram.Info(line, runsDir, env))!;
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                if (folder.HasExited && folder.ExitCode != 0) return $"VS Code could not open the folder (status {folder.ExitCode})";
+                using var link = Process.Start(StartedProgram.Info([line[0], "--open-url",
+                    LaunchPlanner.VscodeLink(plan.SessionID, plan.PromptText, plan.PromptPath)], runsDir, env))!;
+                return link.HasExited && link.ExitCode != 0 ? $"VS Code could not open the session (status {link.ExitCode})" : null;
+            }
+
+            // Only the terminal's own CLI lookup needs these. AgentRun never passes them to the agent or shell.
+            var inherited = Paths.Environment;
+            foreach (var key in new[] { AppHome.Variable, "AGENT_REMINDERS_STORE" })
+                if (Paths.Variable(inherited, key) is { } value) env[key] = value;
+            using var starter = StartedProgram.Start(line, plan.Launcher == Launcher.Custom ? plan.Cwd : runsDir, env,
+                plan.Launcher == Launcher.Powershell && plan.Focus == OpenFocus.Keep);
+            return await Follow(plan.RunID, starter);
+        }
+        catch (Exception e) when (e is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            try { Files.Claim(AgentRun.ClaimedPath(runsDir, plan.RunID)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            return $"Couldn't start the launcher: {e.Message}";
+        }
+    }
+
+    private async Task<string?> Follow(string id, StartedProgram starter)
+    {
+        var started = AgentRun.StartedPath(runsDir, id);
+        var claimed = AgentRun.ClaimedPath(runsDir, id);
+        var exited = AgentRun.ExitPath(runsDir, id);
+        bool Confirmed(out string? error)
+        {
+            var hasStarted = File.Exists(started);
+            if (File.Exists(exited) && (!hasStarted || (Files.Read(exited) is { } status && status.AsSpan().StartsWith("127 "u8))))
+            {
+                error = StartError(id);
+                return true;
+            }
+            error = null;
+            return hasStarted;
+        }
+        var clock = Stopwatch.StartNew();
+        TimeSpan? heldSince = null;
+        while (true)
+        {
+            if (Confirmed(out var result)) return result;
+            var failed = starter.Wait(TimeSpan.Zero) && starter.ExitCode != 0;
+            if (failed || clock.Elapsed >= Limit)
+            {
+                using var starting = Files.TryLock(AgentRun.LockPath(runsDir, id), TimeSpan.Zero);
+                if (Confirmed(out var afterLock)) return afterLock;
+                if (starting is null)
+                {
+                    // agent-run is already starting the agent. Wait for its answer before inviting a second launch.
+                    heldSince ??= clock.Elapsed;
+                    if (clock.Elapsed - heldSince >= Limit)
+                        return "The agent has not confirmed that it started. Check the terminal before trying again.";
+                }
+                else
+                {
+                    Files.Claim(claimed);  // Blocks a terminal that has not yet reached agent-run.
+                    if (failed) return $"The launcher exited with status {starter.ExitCode} before the agent started";
+                    return $"The agent did not start within {Limit.TotalSeconds:0} seconds. Check the terminal and try again.";
+                }
+            }
+            await Task.Delay(50);
+        }
+    }
+
+    private string StartError(string id)
+    {
+        var error = AgentRun.ErrorPath(runsDir, id);
+        var report = Files.Read(error);
+        return report is null ? "The agent did not start. Check the terminal and try again."
+            : $"{Encoding.UTF8.GetString(report).TrimEnd()} ({error})";
+    }
+
+    /// <summary>The program itself and arguments, even when a custom command names a shell.</summary>
+    internal ValueList<string> Line(LaunchPlan plan, IReadOnlyDictionary<string, string> env)
+    {
+        var run = AgentRun.Line(plan.RunID, program);
+        switch (plan.Launcher)
+        {
+            case Launcher.Powershell: return run;
+            case Launcher.WindowsTerminal when WindowsTerminal(env, plan.Cwd) is { } terminal:
+                return [terminal, "-w", "new", "new-tab", "--title", Escaped(plan.Title), "-d", Escaped(plan.Cwd), .. run.Select(Escaped)];
+            case Launcher.Vscode when Code(env, plan.Cwd) is { } code:
+                return [code, plan.Cwd];
+            case Launcher.Custom:
+                var line = plan.CustomTemplate is { } custom
+                    ? LaunchPlanner.Custom(custom, plan.RunID, plan.Cwd, plan.Title, plan.PromptPath, env, program) : plan.CustomLine;
+                if (line.Count == 0) throw LaunchError.EmptyCustomCommand();
+                var found = AgentProgram.Locate(line[0], env, plan.Cwd) ?? throw LaunchError.ProgramNotFound(line[0]);
+                return AgentProgram.IsProgram(found) && AgentProgram.IsProgram(AppHome.Resolved(found))
+                    ? [found, .. line.Skip(1)] : throw LaunchError.UnsafeCommand(line[0]);
+            default: throw LaunchError.NotInstalled(plan.Launcher.Title());
+        }
+    }
+
+    /// <summary>wt.exe reads semicolons even inside a single Windows argument.</summary>
+    internal static string Escaped(string argument) => argument.Replace(";", "\\;", StringComparison.Ordinal);
+
+    private static string? WindowsTerminal(IReadOnlyDictionary<string, string> env, string? cwd = null)
+    {
+        if (AgentProgram.Locate("wt.exe", env, cwd) is { } found
+            && !AgentProgram.IsShell(AppHome.Resolved(found))) return found;
+        return OperatingSystem.IsWindows() ? Existing(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Microsoft", "WindowsApps", "wt.exe")) : null;
+    }
+
+    internal static string? Code(IReadOnlyDictionary<string, string> env, string? cwd = null)
+    {
+        if (AgentProgram.Locate("Code.exe", env, cwd) is { } exe && ExistingCode(exe) is not null) return exe;
+        if (AgentProgram.Locate("code.cmd", env, cwd) is { } shim
+            && ExistingCode(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(shim)!, "..", "Code.exe"))) is { } sibling) return sibling;
+        if (Paths.Variable(env, "LOCALAPPDATA") is { } local && ExistingCode(Path.Combine(local, "Programs", "Microsoft VS Code", "Code.exe")) is { } user)
+            return user;
+        foreach (var key in new[] { "ProgramW6432", "ProgramFiles", "ProgramFiles(x86)" })
+            if (Paths.Variable(env, key) is { } root && ExistingCode(Path.Combine(root, "Microsoft VS Code", "Code.exe")) is { } machine)
+                return machine;
+        return null;
+    }
+
+    private static string? ExistingCode(string file) => Existing(file) is { } exe && !AgentProgram.HandsOn(exe, AppHome.Resolved(exe)) ? exe : null;
+
+    private static string? Existing(string file) =>
+        Path.IsPathFullyQualified(file) && File.Exists(file) && AgentProgram.IsProgram(AppHome.Resolved(file)) ? file : null;
+
+    internal static void RemoveOldRuns(string runsDir, DateTimeOffset now)
+    {
+        AppHome.Guard(runsDir);
+        foreach (var path in ClaudeSessions.Entries(runsDir))
+        {
+            // Only files this launcher made. Logs and anything another feature keeps are its own to prune.
+            if (!AgentRun.IsValidID(Path.GetFileName(path).Split('.')[0])) continue;
+            try
+            {
+                if (File.Exists(path) && now - File.GetLastWriteTimeUtc(path) > Keep) Files.Delete(path, TimeSpan.Zero);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+}

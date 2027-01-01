@@ -1,0 +1,10 @@
+<Project>
+  <ItemGroup>
+    <ProjectReference Include="../FakeAgent/FakeAgent.csproj" ReferenceOutputAssembly="false" OutputItemType="FakeAgentOutput" />
+  </ItemGroup>
+  <Target Name="CopyFakeAgent" AfterTargets="Build" Condition="'@(FakeAgentOutput)' != ''">
+    <!-- The SDK copies the apphost and configuration but omits an unreferenced project's DLL. -->
+    <Copy SourceFiles="@(FakeAgentOutput)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(OutDir)claude$(ExeExtension)" DestinationFiles="$(OutDir)codex$(ExeExtension)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
