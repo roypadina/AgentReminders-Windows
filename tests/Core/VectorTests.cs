@@ -61,7 +61,7 @@ public sealed partial class VectorTests
             NtfyServer = "https://example.invalid",
             NtfyTopic = B(i, "phoneReady") ? "sample-topic" : "",
         };
-        var guide = c.Name == "setup guide" ? File.ReadAllText(Path.Combine(VectorFolder, "..", "docs", "agent-usage.md")).TrimEnd('\r', '\n') : null;
+        var guide = c.Name == "setup guide" ? File.ReadAllText(Path.Combine(VectorFolder, "..", "docs", "agent-usage.md")).Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n') : null;
         var result = CLI.Run(args, store, env, D(i, "now"), () => B(i, "appRunning"), _ => B(i, "installed"), () => settings,
             S(i, "version"), () => Bytes(i["stdin"])!, new CLIFakeLaunch(guide), temp["work"], Zone(i), Culture(i));
 
