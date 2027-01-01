@@ -13,6 +13,9 @@ internal sealed class ReminderStore
     internal string? Failure { get; private set; }
     internal string? Busy { get; private set; }
     internal bool Repaired { get; set; }
+    internal string? RepairedName { get; private set; }
+    internal string? RepairMessage => RepairedName is { } name
+        ? $"Agent Reminders moved it to {name} beside it and started with an empty list." : null;
 
     /// <summary>Null path is a memory store.</summary>
     internal ReminderStore(string? path, bool repair = true, TimeSpan? lockWait = null)
@@ -111,13 +114,13 @@ internal sealed class ReminderStore
 
             try
             {
-                Files.Replace(path, System.IO.Path.Combine(Folder!, "reminders.broken.json"));
+                RepairedName = Files.SetAside(path, "reminders");
                 Repaired = true;
                 return new();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                Failure ??= $"{path} is unreadable and could not be moved to reminders.broken.json ({e.Message}); nothing was changed";
+                Failure ??= $"{path} is unreadable and could not be moved to a recovery file ({e.Message}); nothing was changed";
                 return null;
             }
         }
@@ -138,5 +141,11 @@ internal sealed class ReminderStore
     }
 
     internal static byte[] Encode(ReminderFile file) => Json.Bytes(file.ToJson(), JsonStyle.Pretties);
-    internal static ReminderFile Decode(ReadOnlySpan<byte> data) => ReminderFile.FromJson(Json.Parse(data));
+    internal static ReminderFile Decode(ReadOnlySpan<byte> data)
+    {
+        // Future fields may be unreadable to this build. Inspect the version before decoding any of them.
+        var version = Json.TopLevelProperty(data, "version"u8) is { } value ? Json.Long(value) : ReminderFile.CurrentVersion;
+        if (version > ReminderFile.CurrentVersion) throw new ReminderFile.TooNew(version);
+        return ReminderFile.FromJson(Json.Parse(data));
+    }
 }

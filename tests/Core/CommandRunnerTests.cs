@@ -124,6 +124,87 @@ public sealed class CommandRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task StartingACommandPrunesOnlyItsExpiredLogNames()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var old = test.Write("old", "logs", Reminder.LogName("aaaa0001", now.AddDays(-8))!);
+        var recent = test.Write("keep", "logs", Reminder.LogName("aaaa0001", now.AddDays(-6))!);
+        var unrelated = test.Write("keep", "logs", "aaaa0001-0001.log");
+        foreach (var path in new[] { old, unrelated }) File.SetLastWriteTimeUtc(path, now.AddDays(-8).UtcDateTime);
+        File.SetLastWriteTimeUtc(recent, now.AddDays(-6).UtcDateTime);
+
+        await Ends(0, "exit 0", Runner());
+        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(recent));
+        Assert.True(File.Exists(unrelated));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public async Task ExitStatusSurvivesACommandLogWriteFailure(int status)
+    {
+        // A directory at the log path blocks both writes without blocking the command.
+        Directory.CreateDirectory(Log);
+        var result = await Runner().Run($"exit {status}", Cwd, Log);
+        Assert.Equal(status, result.Status);
+        Assert.False(result.TimedOut);
+        Assert.Contains(Log, result.OutputWarning);
+    }
+
+    [Fact(Skip = "Windows job objects are only available on Windows", SkipUnless = nameof(IsWindows))]
+    public async Task ClosingAnActiveCommandJobEndsTheWholeTree()
+    {
+        var env = Env();
+        var shell = CommandRunner.PowerShell(env, Cwd);
+        var pidFile = test["process-ids"];
+        var command = $"""
+            $child = Start-Process -NoNewWindow -FilePath '{shell}' -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -PassThru
+            [IO.File]::WriteAllText('{pidFile}.partial', "$PID $($child.Id)")
+            [IO.File]::Move('{pidFile}.partial', '{pidFile}')
+            Start-Sleep -Seconds 60
+            """;
+        using var tree = ProcessTree.Start(CommandRunner.Line(command, Cwd, env), Cwd, env);
+        var clock = Stopwatch.StartNew();
+        while (!File.Exists(pidFile) && !tree.Exited && clock.Elapsed < TimeSpan.FromSeconds(15)) await Task.Delay(20);
+        if (!File.Exists(pidFile)) tree.Stop();
+        var ids = File.ReadAllText(pidFile).Split(' ').Select(s => int.Parse(s, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        using var parent = Process.GetProcessById(ids[0]);
+        using var child = Process.GetProcessById(ids[1]);
+        Assert.False(parent.HasExited);
+        Assert.False(child.HasExited);
+        tree.Dispose();
+        try
+        {
+            Assert.True(parent.WaitForExit(2000));
+            Assert.True(child.WaitForExit(2000));
+        }
+        finally
+        {
+            foreach (var process in new[] { child, parent })
+                if (!process.HasExited) process.Kill();
+        }
+    }
+
+    [Fact(Skip = "Windows job objects are only available on Windows", SkipUnless = nameof(IsWindows))]
+    public async Task WhatAFinishedCommandOpenedStays()
+    {
+        var env = Env();
+        var shell = CommandRunner.PowerShell(env, Cwd);
+        var pidFile = test["opened"];
+        var result = await Runner().Run($"""
+            $opened = Start-Process -WindowStyle Hidden -FilePath '{shell}' -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' -PassThru
+            [IO.File]::WriteAllText('{pidFile}', "$($opened.Id)")
+            """, Cwd, Log);
+        Assert.Equal(0, result.Status);
+        using var opened = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile), System.Globalization.CultureInfo.InvariantCulture));
+        try { Assert.False(opened.WaitForExit(1000)); }
+        finally { if (!opened.HasExited) opened.Kill(); }
+    }
+
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    [Fact]
     public async Task AMissingFolderThrows()
     {
         await Assert.ThrowsAsync<LaunchError>(() => Runner().Run("exit 0", test["gone"], Log));

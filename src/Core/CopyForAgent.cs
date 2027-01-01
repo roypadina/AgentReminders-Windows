@@ -40,7 +40,7 @@ internal static partial class CopyForAgent
                 When you take it on, mark it as seen; when the work is finished, as done:
                 agent-reminders seen {r.Id} --note "<a few words on what you will do>"
                 agent-reminders done {r.Id} --note "<one line on the result>"
-                Claude Code adds its session id by itself; in Codex add --by "$CODEX_THREAD_ID". `seen` works only once the reminder is due or after a session launch: if it is refused because the reminder is early, go on.
+                Claude Code adds its session id by itself; in Codex add --by "$env:CODEX_THREAD_ID". `seen` works only once the reminder is due or after a session launch: if it is refused because the reminder is early, go on.
                 """);
         // A line break in the app's own path would end this command line.
         var fallback = binary.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029') ? "" :
