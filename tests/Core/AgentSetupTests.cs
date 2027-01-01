@@ -9,12 +9,18 @@ public sealed class AgentSetupTests : IDisposable
     [Fact]
     public void GuideMatchesDocs()
     {
-        Assert.Equal(File.ReadAllText(RepoPaths.Mac("docs", "agent-usage.md")).Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\r', '\n')
-            + "\n\n" + AgentSetup.CodexOnWindows, AgentSetup.Guide);
+        Assert.Equal(File.ReadAllText(RepoPaths.Mac("docs", "agent-usage.md")).Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\r', '\n'),
+            AgentSetup.Guide);
         Assert.StartsWith("---\nname: agent-reminders\n", AgentSetup.Skill);
-        Assert.EndsWith("\n---\n\n" + AgentSetup.Guide + "\n", AgentSetup.Skill);
+        Assert.EndsWith("\n---\n" + AgentSetup.Guide + "\n", AgentSetup.Skill);
         Assert.Contains(AgentSetup.CliPath, AgentSetup.Prompt);
         Assert.Contains(AgentSetup.CliPath, AgentSetup.CodexBlock);
+
+        var cases = Vector.Cases("cli");
+        var claude = cases.Single(c => c.Name == "setup uninstall Claude").Input.At("files");
+        var codex = cases.Single(c => c.Name == "setup uninstall Codex").Input.At("files");
+        Assert.Equal(Json.Text(claude.At(".claude/skills/agent-reminders/SKILL.md")), AgentSetup.Skill);
+        Assert.Equal(Json.Text(codex.At(".codex/AGENTS.md")), AgentSetup.CodexBlock);
     }
 
     [Fact]
@@ -128,8 +134,14 @@ public sealed class AgentSetupTests : IDisposable
         AgentSetup.InstallCodex(codex);
         Assert.Equal(before + newline + block + newline, File.ReadAllText(file));
         var after = newline + "After." + newline;
-        File.AppendAllText(file, after);
-        File.WriteAllText(file, File.ReadAllText(file).Replace("## Agent Reminders reminders", "## Old", StringComparison.Ordinal));
+        var oldBlock = block[..block.IndexOf("It saves outside the workspace", StringComparison.Ordinal)] + """
+            On Windows it saves outside the workspace: unless you may write there, ask for approval to run it outside the sandbox when
+            it changes a reminder, and never change the sandbox settings yourself. To come back to this session in Codex, use `--resume` with your own thread id
+            (`CODEX_THREAD_ID`) and `--agent codex`; `--resume-self` works only in Claude Code.
+            <!-- agent-reminders:end -->
+            """.ReplaceLineEndings(newline);
+        File.WriteAllText(file, before + newline + oldBlock + newline + after);
+        Assert.True(AgentSetup.IsCodexInstalled(codex));
         AgentSetup.InstallCodex(codex);
         Assert.Equal(before + newline + block + newline + after, File.ReadAllText(file));
         Assert.True(AgentSetup.IsCodexInstalled(codex));

@@ -331,7 +331,8 @@ public sealed class SchedulerReviewTests
         file.Mutate(data => data.Reminders = [changed]);
         release.SetResult((null, ""));
         await store.AutomaticDrain;
-        Assert.Equal(changed, Assert.Single(file.Load().Reminders));
+        var expected = field == "due" ? changed : changed with { LastRunFor = r.FireAt };
+        Assert.Equal(expected, Assert.Single(file.Load().Reminders));
         Assert.Contains(fakes.Announcements, message => message.Contains("Earlier run", StringComparison.Ordinal));
         Assert.Single(fakes.Launches);
     }

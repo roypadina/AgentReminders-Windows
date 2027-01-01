@@ -70,7 +70,6 @@ public sealed partial class VectorTests
         var output = S(expected, "output");
         var error = S(expected, "error");
         if (c.Machine) (output, error) = MachineWords(c.Name, output, error);
-        if (c.Name == "setup guide") output += "\n\n" + AgentSetup.CodexOnWindows;
         Assert.Equal(Json.Int(expected["status"]), result.Status);
         Assert.Equal(Expand(error, home), Normalize(result.Error));
         Assert.Equal(Expand(output, home, json: output.StartsWith('{') || output.StartsWith('[')), Normalize(result.Output));

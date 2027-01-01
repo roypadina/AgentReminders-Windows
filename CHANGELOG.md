@@ -9,6 +9,15 @@ All notable changes to Agent Reminders for Windows are recorded here. The format
 - Choose when a pop-up tells you about a new version: when it is out, once a week or never. The tray menu and Settings always show it, with the changes of every version you missed.
 - Drag reminder pop-ups where you want them, including grouped reminders.
 
+### Changed
+
+- The guide for agents and the Codex setup note now use the same instructions on Mac and Windows.
+
+### Fixed
+
+- A repeating reminder keeps its run count when you edit it during a run or undo that edit.
+- A reminder that you started early does not run again by itself when you move it to another time and back. It waits for your click.
+
 ## [0.7.0] - 2027-01-01
 
 The first public version, a beta. Agent Reminders brings your coding sessions back. Ask Claude Code or Codex to check something later, and it leaves a reminder with a prompt. When the reminder is due, one click resumes that session or starts a new one.

@@ -356,6 +356,7 @@ internal sealed partial class Store : IDisposable
                         list[i] = list[i] with
                         {
                             HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
+                            LastRunFor = current.LastRunFor,
                             AgentBy = current.AgentBy, AgentNote = current.AgentNote,
                         };
                     list[i] = BroughtBack(list[i], current, ranAlready);
@@ -385,6 +386,7 @@ internal sealed partial class Store : IDisposable
         current == expected with
         {
             HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
+            LastRunFor = current.LastRunAt == expected.LastRunAt ? current.LastRunFor : expected.LastRunFor,
             AgentBy = current.AgentBy, AgentNote = current.AgentNote,
         };
 
@@ -392,7 +394,8 @@ internal sealed partial class Store : IDisposable
     private Reminder BroughtBack(Reminder r, Reminder? current, List<string> ranAlready)
     {
         bool Same(Reminder? other) => other is not null && SameFire(other, r) && SameAction(other, r);
-        bool Ran() => ran.Contains((r.Id, r.DueAt)) || running.GetValueOrDefault(r.Id)?.DueAt == r.DueAt;
+        bool Ran() => ran.Contains(RunFire(r)) || running.GetValueOrDefault(r.Id)?.DueAt == r.DueAt;
+        if (r.Status == ReminderStatus.Scheduled && ran.Contains(RunFire(r))) r = MarkRun(r);
         if (r.Status != ReminderStatus.Scheduled || Same(running.GetValueOrDefault(r.Id)) ||
             current?.Status == ReminderStatus.Scheduled && Same(current) || WaitingForTurn(r) && !Ran()) return r; // its own run, only its words changed, or its turn
         var at = File.Path is null ? Now : Now.WholeSecond();

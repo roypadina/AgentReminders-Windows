@@ -110,12 +110,23 @@ internal sealed partial class Store
     }
 
     private sealed record RunResult(Reminder Notice, string? Session, DateTimeOffset Start, DateTimeOffset End,
-        AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output, string? Warning);
+        AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output, string? Warning)
+    {
+        // A command that started but failed before its fire can still run at that time.
+        internal bool CountsForFire => Failure is null || Status is not null && End >= Notice.FireAt;
+    }
     private readonly Dictionary<string, RunResult> pendingResults = [];
     private readonly Dictionary<string, Guid> pendingNotes = [];
     private string? heldNews;
     private readonly Dictionary<string, Reminder> running = [];
-    private readonly HashSet<(string, DateTimeOffset)> ran = []; // the planned times that had a run: Undo may bring one back
+    private readonly HashSet<(string, DateTimeOffset, DateTimeOffset)> ran = []; // the fires that had a run: Undo may bring one back
+    private static (string, DateTimeOffset, DateTimeOffset) RunFire(Reminder r) => (r.Id, r.DueAt, r.FireAt);
+
+    private static Reminder MarkRun(Reminder r) => r with
+    {
+        HandledAt = r.HandledAt >= r.FireAt ? r.HandledAt : r.FireAt,
+        LastRunFor = r.FireAt,
+    };
 
     internal bool ResultPending(string id) => pendingResults.ContainsKey(id);
     internal string? PendingResultMessage(string id) => pendingResults.GetValueOrDefault(id) is not { } result ? null :
@@ -206,7 +217,7 @@ internal sealed partial class Store
         var result = new RunResult(notice, session, start, clock.Now, automatic, status, failure, planError,
             log is not null && System.IO.File.Exists(log) ? log : null, warning);
         pendingResults[id] = result;
-        if (failure is null || status is not null) ran.Add((id, notice.DueAt));
+        if (result.CountsForFire) ran.Add(RunFire(notice));
         var saved = SaveRunResult(result);
         if (!disposed)
         {
@@ -255,9 +266,9 @@ internal sealed partial class Store
             if (!SameFire(current, notice) || !SameAction(current, notice))
             {
                 changedAction = true;
-                // One run for one planned time: what was edited into it meanwhile waits for a click.
-                if ((failure is null || status is not null) && current.Status == ReminderStatus.Scheduled && SameFire(current, notice) &&
-                    !(current.HandledAt >= current.FireAt)) list[i] = current with { HandledAt = current.FireAt };
+                // A run of this fire uses one of its times. The edit still waits for a click.
+                if (result.CountsForFire && current.Status == ReminderStatus.Scheduled && SameFire(current, notice))
+                    list[i] = MarkRun(current);
                 return;
             }
             stillScheduled = current.Status == ReminderStatus.Scheduled;

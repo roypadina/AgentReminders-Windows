@@ -15,6 +15,158 @@ public sealed class RunOnceTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task EditingTheLastRepeatingRunPreservesItsCount(bool undo, bool startFails)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Row(folder, clock) with { DueAt = clock.Now.Plus(120), Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var gate = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => gate.Task };
+        var file = Seed(folder, r);
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(r.Id));
+        var editor = new EditorModel(store, new(r.Id));
+        editor.Update(draft => draft with { Prompt = "Edited prompt" });
+        Assert.True(editor.Save(), editor.Refusal);
+
+        gate.SetResult((startFails ? "Could not start" : null, ""));
+        Assert.Equal(startFails ? "Could not start" : null, await run);
+        if (undo) store.Undo();
+        var saved = Assert.Single(file.Load().Reminders);
+        Assert.Equal(undo ? r.Prompt : "Edited prompt", saved.Prompt);
+
+        fakes.OnLaunch = null;
+        foreach (var at in new[] { r.FireAt, r.FireAt.Plus(3600) })
+        {
+            clock.Now = at;
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+        Assert.Equal(startFails ? new[] { r.FireAt, r.FireAt } : new[] { r.FireAt },
+            fakes.Launches.Select(launch => launch.Reminder.FireAt));
+        Assert.Equal(startFails ? (DateTimeOffset?)null : r.FireAt, saved.LastRunFor);
+    }
+
+    [Theory]
+    [InlineData(0, false, true)]
+    [InlineData(23, true, true)]
+    [InlineData(23, false, false)]
+    [InlineData(null, true, false)]
+    public async Task EditingARunningCommandCountsASuccessOrAFailureAfterItsTime(int? status, bool reachedFire, bool counts)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Row(folder, clock) with
+        {
+            DueAt = clock.Now.Plus(120), Repeating = new(Repeat.Every("1h"), Left: 0),
+            Action = ReminderAction.Command, Command = "sample", Prompt = "",
+        };
+        var began = new TaskCompletionSource();
+        var gate = new TaskCompletionSource<(int, bool)>();
+        var calls = 0;
+        var fakes = new ModelFakes { OnCommand = (_, _, _) =>
+        {
+            if (++calls != 1) return Task.FromResult((0, false));
+            began.SetResult();
+            return gate.Task;
+        } };
+        var file = Seed(folder, r);
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(r.Id));
+        await began.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var editor = new EditorModel(store, new(r.Id));
+        editor.Update(draft => draft with { Command = "edited sample" });
+        Assert.True(editor.Save(), editor.Refusal);
+        if (reachedFire) clock.Now = r.FireAt;
+        if (status is { } exit) gate.SetResult((exit, false));
+        else gate.SetException(new IOException("Could not start"));
+        _ = await run;
+        var saved = Assert.Single(file.Load().Reminders);
+
+        foreach (var at in new[] { r.FireAt, r.FireAt.Plus(3600) })
+        {
+            clock.Now = at;
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+        Assert.Equal(counts ? 1 : 2, calls);
+        Assert.Equal(counts ? r.FireAt : (DateTimeOffset?)null, saved.LastRunFor);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MovingTheLastRepeatingRunCountsOnlyForItsOwnTime(bool undo)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Row(folder, clock) with { DueAt = clock.Now.Plus(120), Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var moved = r.DueAt.Plus(480);
+        var gate = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => gate.Task };
+        var file = Seed(folder, r);
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(r.Id));
+        var editor = new EditorModel(store, new(r.Id));
+        editor.Update(draft => draft with { DueAt = moved });
+        Assert.True(editor.Save(), editor.Refusal);
+        gate.SetResult((null, ""));
+        Assert.Null(await run);
+        if (undo) store.Undo();
+        var saved = Assert.Single(file.Load().Reminders);
+        Assert.Equal(undo ? r.DueAt : moved, saved.DueAt);
+
+        fakes.OnLaunch = null;
+        foreach (var at in new[] { r.FireAt, moved, moved.Plus(3600) })
+        {
+            clock.Now = at;
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+        Assert.Equal(undo ? new[] { r.FireAt } : new[] { r.FireAt, moved }, fakes.Launches.Select(launch => launch.Reminder.FireAt));
+        Assert.Equal(undo ? r.FireAt : (DateTimeOffset?)null, saved.LastRunFor);
+    }
+
+    [Fact]
+    public async Task ATimeThatRanWaitsForAClickAfterMovingAwayAndBack()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Row(folder, clock) with { DueAt = clock.Now.Plus(120) };
+        var gate = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => gate.Task };
+        var file = Seed(folder, r);
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(r.Id));
+        Move(r.DueAt.Plus(480));
+        gate.SetResult((null, ""));
+        Assert.Null(await run);
+        Move(r.DueAt);
+
+        clock.Now = r.DueAt;
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Single(fakes.Launches);
+        var saved = Assert.Single(file.Load().Reminders);
+        Assert.Equal(ReminderStatus.Scheduled, saved.Status);
+        Assert.Equal(r.DueAt, saved.HandledAt);
+
+        void Move(DateTimeOffset due)
+        {
+            var editor = new EditorModel(store, new(r.Id));
+            editor.Update(draft => draft with { DueAt = due });
+            Assert.True(editor.Save(), editor.Refusal);
+        }
+    }
+
+    [Theory]
     [InlineData("snooze")]
     [InlineData("delete")]
     [InlineData("dismiss")]

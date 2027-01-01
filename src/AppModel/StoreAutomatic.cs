@@ -155,7 +155,7 @@ internal sealed partial class Store
                 foreach (var id in plan.Runs)
                 {
                     var r = list.First(r => r.Id == id);
-                    if (WaitsForClick(r)) continue;
+                    if (WaitsForClick(r) || ran.Contains(RunFire(r))) continue; // one that had its run was moved away and back
                     var run = new AutomaticClaim(r, Guid.NewGuid().ToString("D"));
                     // Claim before saving handledAt so a crash leaves this fire for a click.
                     if (!TakeClaim(r, run.RunID)) continue; // A claim is stronger evidence than an unhandled record.

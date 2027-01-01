@@ -19,21 +19,8 @@ internal static class AgentSetup
     {
         using var stream = typeof(AgentSetup).Assembly.GetManifestResourceStream("agent-usage.md")!;
         using var reader = new StreamReader(stream, Encoding.UTF8);
-        return reader.ReadToEnd().Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\r', '\n') + "\n\n" + CodexOnWindows;
+        return reader.ReadToEnd().Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\r', '\n');
     }
-
-    /// <summary>Added to the guide that both systems share.</summary>
-    internal const string CodexOnWindows = """
-        ## Codex on Windows
-
-        Codex's usual sandbox lets a command write only inside the workspace, and `agent-reminders` saves to
-        `%LOCALAPPDATA%\AgentReminders`. Unless your permissions already allow that folder, ask the user for approval to run it
-        outside the sandbox each time it changes something, and say why. After an `access denied` nothing was changed: ask for
-        the approval and run the command again. Never change the sandbox settings or Codex's configuration yourself.
-
-        To come back to this same session, use `--resume "$env:CODEX_THREAD_ID" --agent codex` (your own thread id), not
-        `--resume-self`, which works only in Claude Code, and not `--new-session`.
-        """;
 
     internal static string Skill { get; } = """
         ---
@@ -41,7 +28,7 @@ internal static class AgentSetup
         description: Set, list and close reminders that bring this agent session back later, with the agent-reminders command (the Agent Reminders app in the Mac menu bar or the Windows system tray). Use when the user says "remind me", "come back to this in N days", "check again later", "follow up on" something, asks what reminders this session left, or pastes a Copy for Agent prompt.
         ---
 
-        """ + "\n" + Guide + "\n";
+        """ + Guide + "\n";
 
     internal const string CodexStart = "<!-- agent-reminders:start -->", CodexEnd = "<!-- agent-reminders:end -->";
 
@@ -51,9 +38,11 @@ internal static class AgentSetup
         When the user asks you to come back to something later (remind me, check again in N days, follow up on), use the
         `agent-reminders` command: run `agent-reminders setup guide` first and follow it. Never set a reminder the user did not ask for.
         If `agent-reminders` is not on the PATH, use {MacPath} on a Mac or {CliPath} on Windows.
-        On Windows it saves outside the workspace: unless you may write there, ask for approval to run it outside the sandbox when
-        it changes a reminder, and never change the sandbox settings yourself. To come back to this session in Codex, use `--resume` with your own thread id
-        (`CODEX_THREAD_ID`) and `--agent codex`; `--resume-self` works only in Claude Code.
+        It saves outside the workspace (~/Library/Application Support/Agent Reminders on a Mac, %LOCALAPPDATA%\AgentReminders on Windows):
+        unless you may write there, ask the user for access to that folder, or for approval to run it outside the sandbox, when it
+        changes a reminder. Never change the sandbox settings yourself.
+        To come back to this session in Codex, use `--resume` with your own thread id (`CODEX_THREAD_ID`) and `--agent codex`;
+        `--resume-self` works only in Claude Code.
         {CodexEnd}
         """;
 
