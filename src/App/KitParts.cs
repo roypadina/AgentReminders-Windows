@@ -10,7 +10,7 @@ internal sealed class KitParts : IDisposable
 {
     internal const string Slug = "agentreminders-windows";
     internal const string Repository = "https://github.com/roypadina/AgentReminders-Windows";
-    internal const string UsageNever = "reminder titles, prompts, commands, notes, session IDs, folders, or phone push details";
+    internal const string UsageNever = "Never reminder titles, prompts, commands, notes, session IDs, folders, server addresses or topics.";
     private const string InstalledKey = "supportInstallDate";
     internal const int Build = 1;
     private static readonly Uri TipAddress = new("https://ko-fi.com/roypadina");

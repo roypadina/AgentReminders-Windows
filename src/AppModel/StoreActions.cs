@@ -208,7 +208,7 @@ internal sealed partial class Store
     }
 
     internal string? OutputLog(Reminder r) => r.LastLogName is { } name && File.RunsDirectory is { } dir
-        && (AppMode == Mode.Fixture || System.IO.File.Exists(Path.Combine(dir, name))) ? Path.Combine(dir, name) : null;
+        ? AppMode == Mode.Fixture ? Path.Combine(dir, name) : CommandRunner.FindLog(dir, r) : null;
 
     internal void ShowOutput(string id)
     {

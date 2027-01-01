@@ -421,30 +421,29 @@ public sealed class SchedulerReviewTests
     }
 
     [Fact]
-    public async Task AnOutputFileAnotherProgramHoldsForAMomentStillGetsItsNewName()
+    public async Task OutputOfARunThatCrossedItsTimeIsFoundAfterARestartAndTheNextTimeIsNotSkipped()
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to rename a file that is open");
         using var folder = new TestFolder();
         var clock = new Clock();
         var r = Minutely(1, clock.Now.Plus(10), folder);
         var fakes = new ModelFakes();
-        Task? released = null;
-        fakes.OnCommand = async (_, _, log) =>
+        fakes.OnCommand = (_, _, log) =>
         {
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-            await File.WriteAllTextAsync(log, "output");
-            var held = Files.Lock(log, TimeSpan.Zero);
-            clock.Now = r.DueAt.Plus(5);
-            released = Task.Run(async () => { await Task.Delay(700); held.Dispose(); }); // longer than a settings write may wait
-            return (23, false);
+            File.WriteAllText(log, "output");
+            clock.Now = r.DueAt.Plus(49); // 08:00:59
+            return Task.FromResult((0, false));
         };
         var file = Seed(folder["reminders.json"], r);
-        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
-        store.Start();
-        await store.Run(r.Id)!;
-        await released!;
+        using (var store = fakes.Store(file, clock, prefs: On(), home: folder.Path))
+        {
+            store.Start();
+            Assert.Null(await store.Run(r.Id)!);
+        }
         using var reopened = new ModelFakes().Store(new(file.Path), clock, prefs: On(), home: folder.Path);
         Assert.Equal("output", File.ReadAllText(reopened.OutputLog(reopened.Reminder(r.Id)!)!));
+        Assert.Equal(r.DueAt.Plus(50), reopened.Reminders[1].DueAt);
+        Assert.Null(CommandRunner.FindLog(folder["runs"], reopened.Reminder(r.Id)! with { LastRunAt = r.DueAt.Plus(700) }));
     }
 
     [Fact]

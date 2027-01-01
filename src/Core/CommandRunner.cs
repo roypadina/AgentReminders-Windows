@@ -16,7 +16,8 @@ internal sealed class CommandRunner : ICommandRunner
 {
     internal const int OutputMax = 1 << 20;
     internal const string TimeoutMessage = "The command did not finish within 10 minutes and was stopped";
-    internal TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan Longest = TimeSpan.FromMinutes(10);
+    internal TimeSpan Timeout { get; init; } = Longest;
     internal Func<IReadOnlyDictionary<string, string>> UserEnvironment { get; init; } = AgentRun.UserEnvironment;
 
     public Task<CommandResult> Run(string command, string cwd, string log, Action? started = null) =>
@@ -129,6 +130,24 @@ internal sealed class CommandRunner : ICommandRunner
             return new(status, timedOut, $"Couldn't save the command output ({log}): {e.Message}");
         }
         return new(status, timedOut);
+    }
+
+    /// <summary>
+    /// The last run's output. A run that started before its time and was still running then is recorded at that time,
+    /// while its output is named by the real start: at most the longest run earlier.
+    /// </summary>
+    internal static string? FindLog(string runsDirectory, Reminder r)
+    {
+        if (r.LastRunAt is not { } at || r.LastLogName is not { } name) return null;
+        var path = Path.Combine(runsDirectory, name);
+        if (File.Exists(path)) return path;
+        var last = (long)at.Unix();
+        return ClaudeSessions.Entries(runsDirectory)
+            .Select(file => (Path: file, Name: Path.GetFileName(file)))
+            .Where(file => file.Name.Length > 13 && file.Name.StartsWith(r.Id + "-", StringComparison.Ordinal) && file.Name.EndsWith(".log", StringComparison.Ordinal))
+            .Select(file => (file.Path, At: long.TryParse(file.Name.AsSpan(9, file.Name.Length - 13), NumberStyles.None, CultureInfo.InvariantCulture, out var second) ? second : 0))
+            .Where(file => file.At < last && file.At >= last - (long)Longest.TotalSeconds)
+            .OrderByDescending(file => file.At).FirstOrDefault().Path;
     }
 
     /// <summary>For command start and daily app maintenance. Prune only names produced by Reminder.LogName.</summary>

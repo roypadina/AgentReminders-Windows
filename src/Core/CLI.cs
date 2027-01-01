@@ -804,7 +804,7 @@ internal static partial class CLI
         }
 
         private string? LogPath(Reminder r) =>
-            r.LastLogName is { } name && store.RunsDirectory is { } runs ? Path.Combine(runs, name) : null;
+            r.LastLogName is { } name && store.RunsDirectory is { } runs ? CommandRunner.FindLog(runs, r) ?? Path.Combine(runs, name) : null;
 
         private string Phrase(Reminder r) => r.Action switch
         {

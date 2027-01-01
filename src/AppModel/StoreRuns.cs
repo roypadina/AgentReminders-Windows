@@ -122,17 +122,7 @@ internal sealed partial class Store
                 (status, warning) = (ran.Status, ran.OutputWarning);
                 // Started early and still running at its own time: it is that time's run, and --times counts it there.
                 if (start < notice.FireAt && clock.Now >= notice.FireAt)
-                {
-                    start = notice.FireAt;
-                    var its = Path.Combine(folder, global::AgentReminders.Reminder.LogName(id, start)!);
-                    try
-                    {
-                        var written = log;
-                        if (System.IO.File.Exists(written)) await Task.Run(() => Files.Replace(written, its));
-                        log = its;
-                    }
-                    catch (Exception error) when (PreferenceProblem(error)) { }
-                }
+                    start = notice.FireAt; // the output keeps its name: CommandRunner.FindLog
                 failure = ran.TimedOut ? "The command did not finish within 10 minutes and was stopped" :
                     ran.Status == 0 ? null : FormattableString.Invariant($"The command exited with status {ran.Status}");
             }

@@ -16,6 +16,14 @@ namespace AgentReminders.Tests;
 public sealed class AppShellTests
 {
     [Fact]
+    public void TheUsagePromiseIsASentenceOfItsOwn()
+    {
+        // The kit puts it between two sentences about what is sent.
+        Assert.StartsWith("Never ", KitParts.UsageNever);
+        Assert.EndsWith(".", KitParts.UsageNever);
+    }
+
+    [Fact]
     public void StartsOnlyHandOnKnownMessages()
     {
         Assert.Equal("", Program.Message([]));
