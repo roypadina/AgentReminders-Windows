@@ -1,6 +1,10 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using AgentReminders.App;
 using PadinaDesign;
@@ -92,6 +96,38 @@ public sealed class AppShellTests
     }
 
     [Fact]
+    public async Task DueRowKeepsItsRightAlignedActionsAndKeyboardDetails()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.SampleStore(new Clock());
+            MenuEntry? invoked = null;
+            var panel = new StatusPanel(store, entry => invoked = entry, () => []);
+            var size = new Size(StatusPanel.PanelWidth, StatusPanel.PanelHeight);
+            panel.Measure(size);
+            panel.Arrange(new Rect(size));
+
+            var rows = Assert.Single(LiveFocus.Descendants(panel).OfType<PDRows>());
+            var row = Assert.Single(LiveFocus.Descendants(rows).OfType<PDRow>(), item => Equals(item.Key, "2b3c4d5e"));
+            var controls = LiveFocus.Descendants(row).OfType<PDButton>().ToArray();
+            PDButton Find(string name) => Assert.Single(controls, button => AutomationProperties.GetName(button) == name);
+            var done = Find("Done");
+            var status = Assert.Single(LiveFocus.Descendants(row).OfType<PDPill>());
+            var statusCenter = status.TranslatePoint(new Point(0, status.ActualHeight / 2), row);
+            var doneCenter = done.TranslatePoint(new Point(done.ActualWidth, done.ActualHeight / 2), row);
+            Assert.InRange(Math.Abs(statusCenter.Y - doneCenter.Y), 0, 1);
+            Assert.InRange(Math.Abs(row.ActualWidth - row.Padding.Right - row.BorderThickness.Right - doneCenter.X), 0, 1);
+            Assert.Equal(Visibility.Hidden, Find("Show Details").Visibility);
+            Assert.IsAssignableFrom<IInvokeProvider>(UIElementAutomationPeer.CreatePeerForElement(row)?.GetPattern(PatternInterface.Invoke));
+            rows.Select("2b3c4d5e");
+            Assert.True(rows.Press(Key.Enter));
+            Assert.Equal(ActionKind.Details, invoked?.Kind);
+            Assert.Equal("2b3c4d5e", invoked?.ReminderID);
+        });
+    }
+
+    [Fact]
     public async Task WelcomeAboutAndGuidePictures()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -132,6 +168,10 @@ public sealed class AppShellTests
             var settings = Assert.Single(Art("teach-agents").OfType<PDSettings>());
             Assert.Equal("Agents", settings.Open);
             Assert.Single(LiveFocus.Descendants(settings).OfType<PDPane>());
+            var install = LiveFocus.Descendants(settings).OfType<PDButton>()
+                .Where(button => AutomationProperties.GetAutomationId(button) is "Claude Code skill" or "Codex AGENTS.md note").ToArray();
+            Assert.Equal(2, install.Length);
+            Assert.All(install, button => Assert.True(button.IsEnabled));
 
             static DependencyObject[] Art(string page)
             {
