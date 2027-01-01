@@ -7,11 +7,11 @@ try
 {
     var env = Paths.Environment;
     var home = AppHome.Folder;
-    if (args is ["agent-run", var id]) return CliHost.AgentRun(id);
+    if (args is ["agent-run", var id]) return AgentRun.Run(id);
 
     var store = new ReminderStore(ReminderStore.DefaultPath, repair: false);
     var result = CLI.Run(args, store, env, DateTimeOffset.UtcNow,
-        appRunning: () => AppPresence.Running(home), settings: () => LaunchSettings.Saved(),
+        appRunning: () => AppPresence.Running(home), installed: new TerminalLauncher(store.RunsDirectory!).IsInstalled, settings: () => LaunchSettings.Saved(),
         version: CliHost.Version(), stdin: CliHost.ReadStdin, launch: CLI.HostLaunch(env));
     if (result.Output.Length > 0) Console.Out.Write(result.Output + "\n");
     if (result.Error.Length > 0) Console.Error.Write(result.Error + "\n");
@@ -32,8 +32,6 @@ internal static class CliHost
         if (!File.Exists(program)) program = Environment.ProcessPath ?? program;
         return FileVersionInfo.GetVersionInfo(program).ProductVersion?.Split('+', 2)[0] ?? "";
     }
-
-    internal static int AgentRun(string id) => 2;
 
     internal static byte[] ReadStdin()
     {

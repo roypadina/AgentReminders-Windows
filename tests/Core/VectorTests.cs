@@ -61,9 +61,8 @@ public sealed partial class VectorTests
             NtfyServer = "https://example.invalid",
             NtfyTopic = B(i, "phoneReady") ? "sample-topic" : "",
         };
-        var guide = c.Name == "setup guide" ? File.ReadAllText(Path.Combine(VectorFolder, "..", "docs", "agent-usage.md")).Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\n') : null;
         var result = CLI.Run(args, store, env, D(i, "now"), () => B(i, "appRunning"), _ => B(i, "installed"), () => settings,
-            S(i, "version"), () => Bytes(i["stdin"])!, new CLIFakeLaunch(guide), temp["work"], Zone(i), Culture(i));
+            S(i, "version"), () => Bytes(i["stdin"])!, c.Name is "plan command" or "plan command text" or "plan Codex" or "plan Claude text" ? new CLIFakeLaunch() : CLI.HostLaunch(env), temp["work"], Zone(i), Culture(i));
 
         var generated = store.Load().Reminders.Select(r => r.Id).Where(id => !existing.Contains(id)).ToArray();
         Assert.InRange(generated.Length, 0, 1);
@@ -81,7 +80,8 @@ public sealed partial class VectorTests
         string Normalize(string value) => generated.Length == 0 ? value : value.Replace(generated[0], "{id}", StringComparison.Ordinal);
     });
 
-    // The fake supplies the delegated Windows command and prompt values. The fixture still checks
+    // Setup, refusals and checks run on the real launch code. In the four plan scenes a fake supplies the Windows command
+    // and prompt (HostLaunchTests has the real ones). The fixture still checks
     // the CLI's own formatting, warning, focus, rule, timeout, log and status fields byte for byte.
     private static readonly (string Case, string Mac, string Windows)[] Machine =
     [
@@ -104,7 +104,6 @@ public sealed partial class VectorTests
         ("plan Claude text", "opens in: Terminal", "opens in: PowerShell"),
         ("plan Claude text", """\claude --resume 'example-session-001' "$(< '{home}/state/runs/beef0003-1800000000.prompt.md')" """.TrimEnd(), "claude --resume example-session-001"),
         ("plan Claude text", "open -a Terminal '{home}/state/runs/beef0003-1800000000.command'", "powershell.exe -NoExit -Command agent-reminders.exe agent-run beef0003-1800000000"),
-        ("plan Codex in VS Code is refused", "VS Code opens", "VS Code (Claude only) opens"),
         ("plan unavailable launcher", "Terminal is not installed", "PowerShell is not installed"),
         ("setup status text", "/Applications/AgentReminders.app/Contents/MacOS/AgentReminders", @"%LOCALAPPDATA%\Programs\AgentReminders\bin\agent-reminders.exe"),
         ("setup status CLI on PATH", "{home}/bin/agent-reminders", "{home}/bin/agent-reminders.exe"),
@@ -229,6 +228,64 @@ public sealed partial class VectorTests
             var option = Json.Word<Remind.Option>(i["option"]);
             return Json.Object(("title", option.Title()), ("date", option.Date(D(i, "now"), Zone(i)).Iso()));
         }
+    });
+
+    [Fact]
+    public void Prompts() => Each("prompts", (c, i) =>
+    {
+        using var temp = new TestFolder();
+        var home = temp.Path;
+        var reminder = Reminder.FromJson(ExpandNode(i["reminder"], home));
+        var settings = new LaunchSettings { CloseInstruction = Json.AsText(i["closeInstruction"]) ?? "" };
+        if (S(i, "operation") == "promptText")
+        {
+            if (S(i, "launcher") == "ghostex" && settings.CloseInstruction.Length == 0) return;  // That app's own closing words: no such launcher here.
+            var text = Expand(Json.Text(c.Expected), home).Replace("a reminder app on this Mac", "a reminder app on this PC", StringComparison.Ordinal);
+            Assert.Equal(text, LaunchPlanner.PromptText(reminder, settings, D(i, "now"), automatic: B(i, "automatic"), timeZone: Zone(i)));
+            return;
+        }
+        var detail = Expand(S(i, "detail"), home);
+        var error = S(i, "error") switch
+        {
+            "folderGone" => LaunchError.FolderGone(detail), "sessionGone" => LaunchError.SessionGone(detail),
+            "nothingToLaunch" => LaunchError.NothingToLaunch(), "badSessionID" => LaunchError.BadSessionID(), var other => throw new InvalidOperationException($"unknown launch error {other}"),
+        };
+        var fallback = LaunchPlanner.Fallback(reminder, error, home);
+        JsonNode? answer = fallback is not { } found ? null : Json.Object(("reminder", found.Reminder.ToJson()), ("unavailable", found.Unavailable),
+            ("prompt", LaunchPlanner.PromptText(found.Reminder, settings, D(i, "now"), found.Unavailable, timeZone: Zone(i))));
+        var expected = ExpandNode(c.Expected, home) as JsonObject;
+        if (Json.AsText(expected?["prompt"]) is { } prompt) expected!["prompt"] = prompt.Replace("on this Mac", "on this PC", StringComparison.Ordinal);
+        Equal(expected, answer);
+    });
+
+    [Fact]
+    public void Phone() => Each("ntfy", (c, i) =>
+    {
+        switch (S(i, "operation"))
+        {
+            case "message":
+                using (var temp = new TestFolder())
+                {
+                    var event_ = Json.Word<Ntfy.Event>(i["event"]);
+                    Equal(c.Expected, Said(Ntfy.For(Reminder.FromJson(ExpandNode(i["reminder"], temp.Path)), event_, Expand(S(i, "home"), temp.Path))));
+                }
+                break;
+            case "payload":
+                var m = Json.Object(i["message"]);
+                var expected = Json.Object(Json.Copy(c.Expected));
+                expected["message"] = S(expected, "message").Replace("agent-reminders@mac", "agent-reminders@pc", StringComparison.Ordinal)
+                    .Replace("log: macOS log, subsystem com.padina.agentreminders", "log: agent-reminders.log", StringComparison.Ordinal);
+                Equal(expected, Ntfy.Payload(new(S(m, "title"), S(m, "body"), m.Need("priority", Json.Int), Json.Texts(m["tags"]).ToValueList(), S(m, "flow")), S(i, "topic"), S(i, "event")));
+                break;
+            case "fallbackTarget":
+                if (S(i, "url").Contains("[::1]", StringComparison.Ordinal)) break;  // The Mac loses the brackets and sends nothing. Here it works (NtfyTests).
+                var target = Ntfy.FallbackTarget(S(i, "url"));
+                Equal(c.Expected, target is { } t ? Json.Object(("root", t.Root), ("topic", t.Topic)) : null);
+                break;
+            case var other: throw new InvalidOperationException($"unknown phone operation {other}");
+        }
+
+        static JsonObject Said(Ntfy.Message m) => Json.Object(("body", m.Body), ("flow", m.Flow), ("priority", m.Priority), ("tags", Json.Array(m.Tags)), ("title", m.Title));
     });
 
     [Fact]

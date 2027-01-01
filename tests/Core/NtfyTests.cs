@@ -6,7 +6,6 @@ namespace AgentReminders.Tests;
 public sealed class NtfyTests : IDisposable
 {
     private readonly TestFolder test = new();
-    private const string Host = "sample-machine.test.invalid";
     private static Reminder Reminder => new("aaaa0001", "Check the soak", LaunchPlannerTests.Now, LaunchPlannerTests.Now, "user");
 
     [Fact]
@@ -24,7 +23,7 @@ public sealed class NtfyTests : IDisposable
                 LateRules = [new(3600, action is ReminderAction.New or ReminderAction.Resume ? LateRule.Kind.Prompt : LateRule.Kind.Command, "RULE-SECRET")],
             };
             var message = Ntfy.For(r, kind, test.Path);
-            var payload = Ntfy.Payload(message, "test-topic", "event", Host);
+            var payload = Ntfy.Payload(message, "test-topic", "event");
             var sent = string.Join("\n", payload["title"], payload["message"], payload["tags"]);
             foreach (var secret in new[] { "SECRET", test.Path, "private-client", LaunchPlannerTests.Session,
                 LaunchPlannerTests.Session[..8], ".claude-work", LaunchPlannerTests.NewId, "origin-folder" })
@@ -40,15 +39,15 @@ public sealed class NtfyTests : IDisposable
     }
 
     [Fact]
-    public void PrioritiesAndShortHost()
+    public void PrioritiesAndNoHostName()
     {
         Assert.Equal([3, 3, 4, 2], Enum.GetValues<Ntfy.Event>().Select(kind => Ntfy.For(Reminder, kind, test.Path).Priority));
         Assert.Equal(4, new Ntfy.Message("t", "b", 5, [], "f").Priority);
         foreach (var kind in Enum.GetValues<Ntfy.Event>())
         {
-            var payload = Ntfy.Payload(Ntfy.For(Reminder, kind, test.Path), "test-topic", "event", Host);
-            Assert.Contains("\nsender: agent-reminders@sample-machine\n", Json.Text(payload["message"]));
-            Assert.DoesNotContain(Host, Json.Text(payload["message"]));
+            var payload = Ntfy.Payload(Ntfy.For(Reminder, kind, test.Path), "test-topic", "event");
+            Assert.Contains("\nsender: agent-reminders@pc\n", Json.Text(payload["message"]));
+            Assert.DoesNotContain(Environment.MachineName.Split('.')[0], Json.Text(payload["message"]));
             Assert.EndsWith("\nlog: agent-reminders.log", Json.Text(payload["message"]));
         }
     }
@@ -59,7 +58,7 @@ public sealed class NtfyTests : IDisposable
         var http = new FakeHttp(200);
         List<string> logs = [];
         var config = new NtfyConfig("https://first.example.test", "private-topic", "made-up-token", "");
-        Assert.True(await Ntfy.Send(Ntfy.For(Reminder, Ntfy.Event.Due, test.Path), config, http, LaunchPlannerTests.Now, Host, logs.Add));
+        Assert.True(await Ntfy.Send(Ntfy.For(Reminder, Ntfy.Event.Due, test.Path), config, http, LaunchPlannerTests.Now, logs.Add));
         var call = Assert.Single(http.Calls);
         Assert.Equal("POST", call.Method);
         Assert.Equal("https://first.example.test", call.Url);
@@ -70,7 +69,7 @@ public sealed class NtfyTests : IDisposable
         Assert.Equal("private-topic", Json.Text(sent["topic"]));
         Assert.Equal(["agent-reminders", "alarm_clock"], Json.List(sent["tags"], Json.Text));
         var content = Json.Text(sent["message"]);
-        Assert.StartsWith("Reminder\n\nsender: agent-reminders@sample-machine\nflow: reminder-due\nevent: ", content);
+        Assert.StartsWith("Reminder\n\nsender: agent-reminders@pc\nflow: reminder-due\nevent: ", content);
         var eventPrefix = Ntfy.EventID(LaunchPlannerTests.Now)[..15];
         Assert.Contains(eventPrefix, content);
         Assert.StartsWith("event=" + eventPrefix, Assert.Single(logs));
@@ -85,7 +84,7 @@ public sealed class NtfyTests : IDisposable
         var http = new FakeHttp(500, 200);
         var config = new NtfyConfig("https://first.example.test", "topic-a", "made-up-token", "https://fallback.example.test:8443/other/topic-b");
         var message = Ntfy.For(Reminder, Ntfy.Event.Failed, test.Path);
-        Assert.True(await Ntfy.Send(message, config, http, host: Host, log: _ => { }));
+        Assert.True(await Ntfy.Send(message, config, http, log: _ => { }));
         Assert.Equal(2, http.Calls.Count);
         var fallback = http.Calls[1];
         Assert.Equal("https://fallback.example.test:8443", fallback.Url);
@@ -95,7 +94,7 @@ public sealed class NtfyTests : IDisposable
         Assert.Null(Ntfy.FallbackTarget("https://fallback.example.test/"));
         Assert.Null(Ntfy.FallbackTarget("not a URL"));
         var failed = new FakeHttp(500);
-        Assert.False(await Ntfy.Send(message, config with { FallbackURL = "" }, failed, host: Host, log: _ => { }));
+        Assert.False(await Ntfy.Send(message, config with { FallbackURL = "" }, failed, log: _ => { }));
         Assert.Single(failed.Calls);
     }
 
@@ -158,4 +157,7 @@ public sealed class NtfyTests : IDisposable
     }
 
     public void Dispose() => test.Dispose();
+
+    [Fact]
+    public void FallbackOnAnIPv6Address() => Assert.Equal(("https://[::1]:8443", "topic"), Ntfy.FallbackTarget("https://[::1]:8443/topic"));
 }

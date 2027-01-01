@@ -71,27 +71,25 @@ internal static class Ntfy
     }
 
     internal static async Task<bool> Send(Message message, NtfyConfig config, IHttp? http = null, DateTimeOffset? now = null,
-        string? host = null, Action<string>? log = null)
+        Action<string>? log = null)
     {
         http ??= WebHttp.Shared;
         log ??= text => EventLog.Info("ntfy", text);
         var id = EventID(now ?? DateTimeOffset.Now);
         if (config.Topic.Length > 0 && Target(config.Server) is not null &&
-            await Post(message, config.Server, config.Topic, config.Token, id, "primary", host, http, log))
+            await Post(message, config.Server, config.Topic, config.Token, id, "primary", http, log))
             return true;
         return FallbackTarget(config.FallbackURL) is { } fallback &&
-            await Post(message, fallback.Root, fallback.Topic, "", id, "fallback", host, http, log);
+            await Post(message, fallback.Root, fallback.Topic, "", id, "fallback", http, log);
     }
 
-    internal static JsonObject Payload(Message message, string topic, string id, string? host = null) =>
-        Json.Object(("topic", topic), ("title", message.Title), ("message", message.Body + Footer(message.Flow, id, host)),
+    internal static JsonObject Payload(Message message, string topic, string id) =>
+        Json.Object(("topic", topic), ("title", message.Title), ("message", message.Body + Footer(message.Flow, id)),
             ("priority", message.Priority), ("tags", Json.Array(new[] { "agent-reminders" }.Concat(message.Tags))));
 
-    internal static string Footer(string flow, string id, string? host = null)
-    {
-        var shortHost = (host ?? Environment.MachineName).Split('.', 2)[0];
-        return $"\n\nsender: agent-reminders@{shortHost}\nflow: {flow}\nevent: {id}\nlog: agent-reminders.log";
-    }
+    /// <summary>Never the computer's name: it often carries the owner's name, and topics can be public.</summary>
+    internal static string Footer(string flow, string id) =>
+        $"\n\nsender: agent-reminders@pc\nflow: {flow}\nevent: {id}\nlog: agent-reminders.log";
 
     internal static string EventID(DateTimeOffset now) =>
         $"{now.ToLocalTime().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}-{Random.Shared.Next(0x10000):x4}";
@@ -109,9 +107,9 @@ internal static class Ntfy
         && url.Scheme is "https" or "http" && url.Host.Length > 0 && url.UserInfo.Length == 0 ? url : null;
 
     private static async Task<bool> Post(Message message, string url, string topic, string token, string id, string target,
-        string? host, IHttp http, Action<string> log)
+        IHttp http, Action<string> log)
     {
-        var request = new HttpCall("POST", url, [], Json.Bytes(Payload(message, topic, id, host), JsonStyle.Compact), 15)
+        var request = new HttpCall("POST", url, [], Json.Bytes(Payload(message, topic, id), JsonStyle.Compact), 15)
             .With("Content-Type", "application/json");
         if (token.Length > 0) request = request.With("Authorization", $"Bearer {token}");
         HttpReply? reply;

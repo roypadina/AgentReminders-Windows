@@ -2,7 +2,6 @@ using System.Text;
 
 namespace AgentReminders.Tests;
 
-// The guide's commands are exercised through the CLI vector suite once the CLI adapter is present.
 public sealed class AgentSetupTests : IDisposable
 {
     private readonly TestFolder test = new();

@@ -7,7 +7,11 @@ internal static class AgentSetup
 {
     internal const string CliPath = @"%LOCALAPPDATA%\Programs\AgentReminders\bin\agent-reminders.exe";
 
-    internal static string Prompt { get; } = $"Run `agent-reminders setup guide` (or {CliPath} setup guide) and use it when I ask you to come back to something later.";
+    // The Mac's own words for both systems, so a skill or note is the same whichever computer wrote it.
+    private const string MacPath = "/Applications/AgentReminders.app/Contents/MacOS/AgentReminders";
+
+    internal const string Prompt = "Run `agent-reminders setup guide` and use it when I ask you to come back to something later. " +
+        $"If the command is not on the PATH, use {MacPath} on a Mac or {CliPath} on Windows, with the same arguments.";
 
     internal static string Guide { get; } = ReadGuide();
 
@@ -21,7 +25,7 @@ internal static class AgentSetup
     internal static string Skill { get; } = """
         ---
         name: agent-reminders
-        description: Set, list and close reminders that bring this agent session back later, with the agent-reminders command (the Agent Reminders tray app). Use when the user says "remind me", "come back to this in N days", "check again later", "follow up on" something, asks what reminders this session left, or pastes a Copy for Agent prompt.
+        description: Set, list and close reminders that bring this agent session back later, with the agent-reminders command (the Agent Reminders app in the Mac menu bar or the Windows system tray). Use when the user says "remind me", "come back to this in N days", "check again later", "follow up on" something, asks what reminders this session left, or pastes a Copy for Agent prompt.
         ---
 
         """ + "\n" + Guide + "\n";
@@ -33,7 +37,7 @@ internal static class AgentSetup
         ## Agent Reminders reminders
         When the user asks you to come back to something later (remind me, check again in N days, follow up on), use the
         `agent-reminders` command: run `agent-reminders setup guide` first and follow it. Never set a reminder the user did not ask for.
-        If `agent-reminders` is not on the PATH, use {CliPath}.
+        If `agent-reminders` is not on the PATH, use {MacPath} on a Mac or {CliPath} on Windows.
         {CodexEnd}
         """;
 
