@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 
 namespace AgentReminders;
@@ -14,6 +15,7 @@ internal interface ILauncher
 internal sealed class TerminalLauncher(string runsDir, string? program = null) : ILauncher
 {
     private static readonly TimeSpan Keep = TimeSpan.FromDays(7);
+    private static readonly TimeSpan StartupWindow = TimeSpan.FromSeconds(2);
     internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(15);
     internal Func<IReadOnlyDictionary<string, string>> UserEnvironment { get; init; } = AgentRun.UserEnvironment;
 
@@ -60,11 +62,13 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             {
                 // The extension owns this session and does not run agent-run. The link fills in the prompt without submitting it.
                 using var folder = Process.Start(StartedProgram.Info(line, runsDir, env))!;
-                await Task.Delay(TimeSpan.FromSeconds(2));
+                await Task.Delay(StartupWindow);
                 if (folder.HasExited && folder.ExitCode != 0) return $"VS Code could not open the folder (status {folder.ExitCode})";
                 using var link = Process.Start(StartedProgram.Info([line[0], "--open-url",
                     LaunchPlanner.VscodeLink(plan.SessionID, plan.PromptText, plan.PromptPath)], runsDir, env))!;
-                return link.HasExited && link.ExitCode != 0 ? $"VS Code could not open the session (status {link.ExitCode})" : null;
+                try { await link.WaitForExitAsync().WaitAsync(StartupWindow); }
+                catch (TimeoutException) { return null; }
+                return link.ExitCode != 0 ? $"VS Code could not open the session (status {link.ExitCode})" : null;
             }
 
             // Only the terminal's own CLI lookup needs these. AgentRun never passes them to the agent or shell.
@@ -87,28 +91,26 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
     {
         var started = AgentRun.StartedPath(runsDir, id);
         var claimed = AgentRun.ClaimedPath(runsDir, id);
-        var exited = AgentRun.ExitPath(runsDir, id);
-        bool Confirmed(out string? error)
-        {
-            var hasStarted = File.Exists(started);
-            if (File.Exists(exited) && (!hasStarted || (Files.Read(exited) is { } status && status.AsSpan().StartsWith("127 "u8))))
-            {
-                error = StartError(id);
-                return true;
-            }
-            error = null;
-            return hasStarted;
-        }
         var clock = Stopwatch.StartNew();
         TimeSpan? heldSince = null;
-        while (true)
+        while (!File.Exists(started))
         {
-            if (Confirmed(out var result)) return result;
+            if (Exit(id) is { } beforeStart)
+            {
+                // The agent may have written .started while we were reading .exit.
+                if (File.Exists(started)) break;
+                return StartError(id, beforeStart.Status);
+            }
             var failed = starter.Wait(TimeSpan.Zero) && starter.ExitCode != 0;
             if (failed || clock.Elapsed >= Limit)
             {
                 using var starting = Files.TryLock(AgentRun.LockPath(runsDir, id), TimeSpan.Zero);
-                if (Confirmed(out var afterLock)) return afterLock;
+                if (File.Exists(started)) break;
+                if (Exit(id) is { } afterLock)
+                {
+                    if (File.Exists(started)) break;
+                    return StartError(id, afterLock.Status);
+                }
                 if (starting is null)
                 {
                     // agent-run is already starting the agent. Wait for its answer before inviting a second launch.
@@ -125,14 +127,33 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             }
             await Task.Delay(50);
         }
+
+        clock.Restart();
+        while (true)
+        {
+            if (Exit(id) is { } exit)
+                return exit.Status != 0 && exit.Seconds < StartupWindow.TotalSeconds
+                    ? $"The agent exited with status {exit.Status}. Check the terminal for details." : null;
+            if (clock.Elapsed >= StartupWindow) return null;
+            await Task.Delay(50);
+        }
     }
 
-    private string StartError(string id)
+    private (int Status, long Seconds)? Exit(string id)
+    {
+        var path = AgentRun.ExitPath(runsDir, id);
+        if (!File.Exists(path) || Files.Read(path) is not { } record) return null;
+        var parts = Encoding.UTF8.GetString(record).TrimEnd().Split(' ');
+        return parts.Length == 2 && int.TryParse(parts[0], CultureInfo.InvariantCulture, out var status)
+            && long.TryParse(parts[1], CultureInfo.InvariantCulture, out var seconds) && seconds >= 0 ? (status, seconds) : null;
+    }
+
+    private string StartError(string id, int status)
     {
         var error = AgentRun.ErrorPath(runsDir, id);
         var report = Files.Read(error);
-        return report is null ? "The agent did not start. Check the terminal and try again."
-            : $"{Encoding.UTF8.GetString(report).TrimEnd()} ({error})";
+        return report is null ? $"The agent did not start (status {status}). Check the terminal and try again."
+            : $"{Encoding.UTF8.GetString(report).TrimEnd()} (status {status}; {error})";
     }
 
     /// <summary>The program itself and arguments, even when a custom command names a shell.</summary>

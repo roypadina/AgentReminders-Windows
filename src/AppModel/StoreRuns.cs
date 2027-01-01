@@ -13,11 +13,11 @@ internal sealed partial class Store
         if (current is not { Status: ReminderStatus.Scheduled } r || r.Effective.Action == ReminderAction.Remind) return null;
         if (AppMode == Mode.App)
         {
-            if (!r.NeedsHandling(Now)) return RunCore(r, startNew, automatic: false);
+            if (!r.NeedsHandling(Now)) return RunCore(r, startNew, automatic: null);
             // A click can reach a due card before a refused handling pass has been retried.
             if (HandleManualFire(r, shown, kind) is { Status: ReminderStatus.Scheduled } ready &&
                 (shown is null || NotificationContent.Matches(shown, ready, kind)))
-                return RunCore(ready, startNew, automatic: false);
+                return RunCore(ready, startNew, automatic: null);
             Sync(handle: false);
             return null;
         }
@@ -34,7 +34,7 @@ internal sealed partial class Store
             var i = list.FindIndex(r => r.Id == shown.Id && r.DueAt == shown.DueAt && r.FireAt == shown.FireAt);
             if (i < 0)
             {
-                if (pressed is null) global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar);
+                if (pressed is null) global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, other => launching.Contains(other.Id));
                 return;
             }
             var current = list[i];
@@ -42,13 +42,15 @@ internal sealed partial class Store
             var at = File.Path is null ? Now : Now.WholeSecond();
             if (current.NeedsHandling(at))
             {
-                var one = new List<Reminder> { current };
-                global::AgentReminders.Reminder.HandleDue(one, at, allowed: false, calendar: Calendar);
-                if (pressed is not null && !NotificationContent.Matches(pressed, one[0], kind)) return;
-                list[i] = one[0];
+                var how = current.HandlingAt(at.Since(current.FireAt), allowed: false);
+                current = current with { HandledAt = at };
+                if (how == global::AgentReminders.Reminder.Handling.Expire)
+                    current = current.Closed(ReminderStatus.Expired, "rule", at);
+                if (pressed is not null && !NotificationContent.Matches(pressed, current, kind)) return;
+                list[i] = current;
             }
             handled = list[i];
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar);
+            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, other => launching.Contains(other.Id));
         }, resync: false);
         if (saved && handled?.Status == ReminderStatus.Expired)
         {
@@ -59,7 +61,18 @@ internal sealed partial class Store
             ? handled : null;
     }
 
-    private async Task<string?> RunCore(Reminder notice, bool startNew, bool automatic)
+    private sealed record RunResult(Reminder Notice, string? Session, DateTimeOffset Start, DateTimeOffset End,
+        AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output, string? Warning);
+    private readonly Dictionary<string, RunResult> pendingResults = [];
+    private readonly Dictionary<string, Guid> pendingNotes = [];
+
+    internal bool ResultPending(string id) => pendingResults.ContainsKey(id);
+    internal string? PendingResultMessage(string id) => pendingResults.GetValueOrDefault(id) is not { } result ? null :
+        result.Status is not null || result.Failure is null
+            ? "This reminder ran, but its result could not be saved. Agent Reminders will try saving it again."
+            : "The result could not be saved. Agent Reminders will try saving it again.";
+
+    private async Task<string?> RunCore(Reminder notice, bool startNew, AutomaticClaim? automatic, Action? confirm = null)
     {
         var id = notice.Id;
         var r = notice.Effective;
@@ -80,10 +93,11 @@ internal sealed partial class Store
         var newSession = r.Action == ReminderAction.New && r.Agent == AgentKind.Claude && settings.Launcher != Launcher.Vscode
             ? Guid.NewGuid().ToString("D") : null;
         var session = r.Action == ReminderAction.Resume ? r.SessionID : newSession;
-        var request = new LaunchRequest(settings, automatic, unavailable, newSession);
-        string? failure = null, log = null;
+        var request = new LaunchRequest(settings, automatic is not null, unavailable, newSession, automatic?.RunID, confirm);
+        string? failure = null, log = null, warning = null;
         LaunchError? planError = null;
         int? status = null;
+        var oldFailure = failures.GetValueOrDefault(id);
         failures.Remove(id);
         launching.Add(id);
         if (command) commandRuns.Add(id);
@@ -92,21 +106,35 @@ internal sealed partial class Store
         {
             if (command)
             {
-                if (global::AgentReminders.Reminder.CommandProblem(r.Command) is { } problem) throw LaunchError.BadCommand(problem);
-                var cwd = LaunchPlanner.Directory(r.Cwd ?? "", Home);
+                (string Cwd, string Command) plan;
+                try { plan = await Task.Run(() => LaunchPlanner.CommandPlan(r, Home)); }
+                finally { confirm?.Invoke(); }
+                start = clock.Now.WholeSecond();
                 var name = global::AgentReminders.Reminder.LogName(id, start)
                     ?? throw LaunchError.BadCommand("The reminder's id is not valid");
                 var folder = File.RunsDirectory ?? Path.Combine(Home, "runs");
                 log = Path.Combine(folder, name);
-                var ran = await commands.Run(r.Command, cwd, log);
-                status = ran.Status;
+                var ran = await commands.Run(plan.Command, plan.Cwd, log);
+                (status, warning) = (ran.Status, ran.OutputWarning);
                 failure = ran.TimedOut ? "The command did not finish within 10 minutes and was stopped" :
                     ran.Status == 0 ? null : FormattableString.Invariant($"The command exited with status {ran.Status}");
+                if (automatic is not null && File.RunsDirectory is { } runs)
+                {
+                    try { Files.Claim(AgentRun.StartedPath(runs, automatic.RunID)); }
+                    catch (Exception error) when (PreferenceProblem(error)) { }
+                }
             }
             else
             {
                 (failure, _) = await launcher.Launch(r, request);
             }
+        }
+        catch (AutomaticRunDeferred)
+        {
+            launching.Remove(id);
+            commandRuns.Remove(id);
+            if (oldFailure is not null) failures[id] = oldFailure;
+            throw;
         }
         catch (LaunchError error)
         {
@@ -117,49 +145,99 @@ internal sealed partial class Store
         {
             failure = command ? $"Couldn't start the command: {error.Message}" : error.Message;
         }
-        finally
-        {
-            launching.Remove(id);
-            commandRuns.Remove(id);
-        }
 
-        Now = clock.Now;
-        var sameFire = false;
-        var saved = true;
-        if (status is not null || failure is null)
+        var result = new RunResult(notice, session, start, clock.Now, automatic, status, failure, planError,
+            log is not null && System.IO.File.Exists(log) ? log : null, warning);
+        pendingResults[id] = result;
+        var saved = SaveRunResult(result);
+        if (!disposed)
         {
-            saved = Change(null, list =>
-            {
-                var i = list.FindIndex(x => x.Id == id && x.DueAt == notice.DueAt && x.FireAt == notice.FireAt);
-                if (i < 0) return;
-                var current = list[i];
-                sameFire = current.Status == ReminderStatus.Scheduled;
-                // A command's output still belongs to this fire if the user dismissed it in flight.
-                if (status is { } exit) list[i] = current.RanCommand(exit, start, Now.WholeSecond());
-                else if (sameFire) list[i] = current.Launched(session, Now.WholeSecond(), automatic);
-            }, resync: false);
+            if (!saved && (IsPaused || Reminder(id)?.State(clock.Now) != ReminderState.Due))
+                pendingNotes[id] = Panels.ShowNote("Run Result Waiting to Save", PendingResultMessage(id)!);
+            Sync(handle: saved);
         }
+        return failure ?? (saved ? null : ChangeRefusal ?? PendingResultMessage(id));
+    }
+
+    private void RetryRunResults()
+    {
+        foreach (var result in pendingResults.Values.ToArray())
+            if (!SaveRunResult(result)) break;
+    }
+
+    private static bool SameAction(Reminder a, Reminder b) =>
+        ActionFields(a) == ActionFields(b) && ActionFields(a.Effective) == ActionFields(b.Effective);
+
+    private static (ReminderAction, AgentKind, string?, string?, string, string, string?, bool) ActionFields(Reminder r) =>
+        (r.Action, r.Agent, r.SessionID, r.Cwd, r.Prompt, r.Command, r.ConfigDir, r.CloseWhenDone);
+
+    private bool SaveRunResult(RunResult result)
+    {
+        var (notice, session, start, end, auto, status, failure, error, log, warning) = result;
+        var id = notice.Id;
+        var automatic = auto is not null;
+        Reminder? outcome = null;
+        var stillScheduled = false;
+        var changedAction = false;
+        ValueList<(string Id, Reminder.AgentMark Mark)> marks = [];
+        if (!Commit(null, list =>
+        {
+            var i = list.FindIndex(r => r.Id == id);
+            if (i < 0) return;
+            var current = list[i];
+            if (!SameFire(current, notice) || !SameAction(current, notice))
+            {
+                changedAction = true;
+                return;
+            }
+            stillScheduled = current.Status == ReminderStatus.Scheduled;
+            var after = current;
+            if (status is { } exit)
+            {
+                after = current.RanCommand(exit, start, end.WholeSecond(), beforeLaunch: notice);
+                // A failed run is one of its times too, once per time however often the user tries it again.
+                if (exit != 0 && stillScheduled && !(current.LastRunAt >= current.DueAt) && after.Repeating is { Left: { } left } series)
+                    after = after with { Repeating = left > 0 ? series with { Left = left - 1 } : null };
+            }
+            else if (failure is null && stillScheduled)
+                after = current.Launched(session, end.WholeSecond(), automatic, beforeLaunch: notice);
+            list[i] = outcome = after;
+            marks = global::AgentReminders.Reminder.AgentMarks(Reminders, [after], clock.Now);
+            if (status is not null || failure is null)
+                global::AgentReminders.Reminder.FollowSeries(list, end, Calendar, r => r.Id != id);
+        }, resync: false)) return false;
+
+        pendingResults.Remove(id);
+        launching.Remove(id);
+        commandRuns.Remove(id);
+        interrupted.Remove(id);
+        ReleaseClaim(notice);
+        if (disposed) return true;
+        if (pendingNotes.Remove(id, out var note)) Panels.ClearNote(note);
+
+        foreach (var (_, mark) in marks) Panels.ShowMark(outcome!, mark);
+        if (changedAction)
+            Panels.ShowNote("Earlier run finished", failure is null ? $"{notice.Title} ran before the reminder was edited."
+                : $"{notice.Title} failed before the reminder was edited. {failure}");
         if (failure is not null)
         {
-            if (Reminder(id) is { Status: ReminderStatus.Scheduled } current && current.FireAt == notice.FireAt && current.DueAt == notice.DueAt)
-                failures[id] = new(failure, planError, automatic, log is not null && System.IO.File.Exists(log) ? log : null);
+            if (stillScheduled) failures[id] = new(Look.Join("\n", failure, warning)!, error, automatic, log);
             LaunchFailed?.Invoke();
         }
         else
         {
+            if (warning is not null) Panels.ShowNote(notice.Title, warning, "Command output");
             Count(automatic ? "autoRuns" : "launched");
             CountActed(automatic);
-            if (sameFire && saved) Panels.EndReminder(notice, automatic ? EndedBy.Rule : EndedBy.You, Why.Acted);
+            if (stillScheduled) Panels.EndReminder(notice, automatic ? EndedBy.Rule : EndedBy.You, Why.Acted);
         }
         if (automatic)
         {
-            var outcome = Reminder(id) is { } current && current.DueAt == notice.DueAt ? current : notice;
-            if (failure is null && sameFire && saved && !IsPaused && PopupPrefs.Shows(PopupPrefs.Kind.Ran, outcome))
-                Panels.ShowRan(outcome, notice);
-            Push(outcome, failure is null ? PhoneKind.Ran : PhoneKind.Failed, notice);
+            if (failure is null && stillScheduled && !IsPaused && PopupPrefs.Shows(PopupPrefs.Kind.Ran, outcome!))
+                Panels.ShowRan(outcome!, notice);
+            Push(outcome ?? notice, failure is null ? PhoneKind.Ran : PhoneKind.Failed, notice);
         }
-        Sync(handle: saved);
-        return failure ?? (saved ? null : ChangeRefusal);
+        return true;
     }
 
     internal void SetFixtureFailure(string id, LaunchFailure? failure)

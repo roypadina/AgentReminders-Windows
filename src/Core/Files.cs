@@ -84,10 +84,10 @@ internal static class Files
     {
         var start = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, name + ".broken");
         var to = start + ".json";
-        while (File.Exists(to))
+        while (Path.Exists(to))
         {
             to = $"{start}-{DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture)}.json";
-            if (File.Exists(to)) Thread.Sleep(1);
+            if (Path.Exists(to)) Thread.Sleep(1);
         }
         Replace(path, to);
         return Path.GetFileName(to);

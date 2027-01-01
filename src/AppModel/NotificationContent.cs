@@ -66,12 +66,15 @@ internal static class NotificationContent
     private static CardContent Due(Store store, Reminder r, bool oneLine, bool hairline)
     {
         var failure = store.Failures.GetValueOrDefault(r.Id);
+        var pending = store.PendingResultMessage(r.Id);
         var busy = store.Launching.Contains(r.Id);
         var allowed = !store.ChangesOff;
         var run = r.Effective;
         var late = store.LateNote(r);
         var (word, symbol, tone) = State(PopupStyles.Of(r, store.Now), r.SnoozedUntil is not null);
-        if (failure is not null)
+        if (pending is not null)
+            (word, symbol, tone) = ("Saving result", "hourglass", Tone.Waiting);
+        else if (failure is not null)
             (word, symbol, tone) = failure.Automatic ? ("Automatic run failed", "bolt.trianglebadge.exclamationmark", Tone.Fix)
                 : (Look.Failed(run).Label, "exclamationmark.triangle", Tone.Fix);
         else if (late is not null)
@@ -101,7 +104,7 @@ internal static class NotificationContent
             Tip: Store.CopyForAgentTip, Symbol: copied ? "checkmark" : "doc.on.doc", Display: ButtonDisplay.Icon));
         return new(word, r.Title, tone, symbol, oneLine ? Look.Summary(run, store.Home) : Look.Runs(run, store.Home),
             Look.DueLine(r, store.Now), oneLine ? null : Look.Line(r.SessionName, plain && r.SessionName is not null ? Look.BaseName(Look.OriginFolder(r, store.Home)) : null),
-            Look.Join("\n", failure?.Message ?? late, plain ? run.Notes : null), Primary: primary, Actions: actions.ToValueList(),
+            Look.Join("\n", pending ?? failure?.Message ?? late, plain ? run.Notes : null), Primary: primary, Actions: actions.ToValueList(),
             Close: new("Dismiss Reminder", ActionKind.Dismiss, allowed && !busy, Tip: "Dismiss Reminder: it will not happen",
                 Symbol: "xmark", Display: ButtonDisplay.Icon), KindSymbol: Look.Symbol(run));
     }
@@ -113,7 +116,7 @@ internal static class NotificationContent
         var busy = store.Launching.Contains(r.Id) || store.RunningAutomatically(r.Id);
         var failed = store.Failures.ContainsKey(r.Id);
         var again = command ? "Run Again" : "Try Again";
-        var starting = command ? "Running…" : "Starting…";
+        var starting = store.ResultPending(r.Id) ? "Saving result…" : command ? "Running…" : "Starting…";
         var shortLabel = busy ? starting : failed ? again : Look.Primary(run, shortTitle: true);
         return new(shortTitle ? shortLabel : busy ? starting : failed ? again : Look.Primary(run), ActionKind.Run,
             !store.ChangesOff && !busy, busy, shortLabel, prominent, $"{Look.Primary(run)}: {Look.Context(run, store.Home)}");

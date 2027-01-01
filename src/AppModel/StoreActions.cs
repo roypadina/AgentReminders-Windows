@@ -29,7 +29,7 @@ internal sealed partial class Store
                 }
                 catch (global::AgentReminders.Reminder.Refusal) { }
             }
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar);
+            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id));
         }, resync: false))
         {
             Sync(handle: false);
@@ -66,6 +66,7 @@ internal sealed partial class Store
         if (done) CountActed(failed);
         if (offerUndo && title is not null)
         {
+            UndoRefusal = null;
             UndoLine = (done ? "Done: " : "Dismissed: ") + title;
             undoRevision = revision;
             undoUntil = Now.Plus(10);
@@ -154,29 +155,27 @@ internal sealed partial class Store
         return id;
     }
 
-    internal string? Save(Reminder draft)
+    internal string? Save(Reminder draft) => Save(draft.Id,
+        current => EditorModel.Merge(Reminder(draft.Id) ?? current, draft, current));
+
+    internal string? Save(string id, Func<Reminder, Reminder> edit)
     {
         string? problem = null;
         Reminder? moved = null;
         var saved = Change("Edit Reminder", list =>
         {
-            var i = list.FindIndex(r => r.Id == draft.Id);
+            var i = list.FindIndex(r => r.Id == id);
             if (i < 0) { problem = "The reminder is gone."; return; }
             try
             {
                 var old = list[i];
-                list[i] = old.Edited(r => draft.KeepingRunState(r) with
-                {
-                    Status = r.Status, ClosedAt = r.ClosedAt, ClosedBy = r.ClosedBy, SnoozedUntil = r.SnoozedUntil,
-                    Repeating = r.Repeating, LaunchedAt = r.LaunchedAt, LaunchedSessionID = r.LaunchedSessionID,
-                    AutomaticRunAt = r.AutomaticRunAt,
-                }, Now, Home);
+                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false);
                 if (old.DueAt != list[i].DueAt) moved = old;
             }
             catch (global::AgentReminders.Reminder.Refusal refusal) { problem = refusal.Message; }
         }, resync: false);
         if (saved && moved is not null) Panels.EndReminder(moved, EndedBy.You, Why.Resolved);
-        Sync(handle: saved);
+        Sync(handle: saved && problem is null);
         return saved ? problem : ChangeRefusal;
     }
 

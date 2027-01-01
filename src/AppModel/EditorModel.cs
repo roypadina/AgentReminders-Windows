@@ -7,12 +7,23 @@ internal sealed class EditorModel
     private readonly Store store;
     private readonly EditorRequest request;
     private readonly Reminder opened;
+    private readonly Reminder? openedRecord;
     internal Reminder Draft { get; private set; }
-    internal string? Refusal { get; private set; }
+    private string? refusal;
+    internal string? Refusal
+    {
+        get => refusal ?? (request.ReminderID is not null && opened.Status == ReminderStatus.Scheduled ? Original switch
+        {
+            null => "The reminder is gone.",
+            { Status: not ReminderStatus.Scheduled } r => Reminder.Refusal.NotScheduled(r.Status).Message,
+            _ => null,
+        } : null);
+        private set => refusal = value;
+    }
     internal ValueList<ClaudeSessions.RecentSession> Recents { get; }
     internal Reminder? Original => request.ReminderID is { } id ? store.Reminder(id) : null;
     internal bool ReadOnly => Original is { Status: not ReminderStatus.Scheduled };
-    internal string Heading => Original is null ? "New Reminder" : ReadOnly ? "Reminder" : "Edit Reminder";
+    internal string Heading => request.ReminderID is null ? "New Reminder" : ReadOnly ? "Reminder" : "Edit Reminder";
     internal bool Dirty => Draft != opened;
     internal bool HasCommandRule => Draft.LateRules.Any(r => r.Then == LateRule.Kind.Command);
     internal bool ShowFolder => Draft.Action != ReminderAction.Remind || HasCommandRule;
@@ -22,8 +33,15 @@ internal sealed class EditorModel
     internal bool Push => Draft.Push == true;
     internal bool CanAddRule => !ReadOnly && Draft.LateRules.Count < Reminder.MaxLateRules;
     internal bool CanSave => !ReadOnly && !store.ChangesOff && Problems.Count == 0 && (request.ReminderID is null || Original is not null);
-    internal ValueList<(Reminder.Field Field, string Message)> Problems =>
-        (ShowFolder ? Draft : Draft with { Cwd = null }).Problems(Original?.DueAt == Draft.DueAt ? null : store.CurrentTime, store.Home);
+    internal ValueList<(Reminder.Field Field, string Message)> Problems
+    {
+        get
+        {
+            var original = Original;
+            var candidate = original is null ? ForAction(Draft) : Merge(opened, Draft, original, openedRecord);
+            return candidate.Problems(original?.DueAt == candidate.DueAt ? null : store.CurrentTime, store.Home, checkUnusedFolder: false);
+        }
+    }
 
     internal const string CommandCaption = "Runs in PowerShell in this folder, without the agent's variables. Stopped after 10 minutes; its output is kept for 7 days.";
     internal const string LateCaption = "Missed while the PC slept or Agent Reminders was closed, it comes as soon as Agent Reminders can. A rule changes what happens when it is at least that late; the longest one that fits wins.";
@@ -39,7 +57,8 @@ internal sealed class EditorModel
         (this.store, this.request) = (store, request);
         var now = store.CurrentTime;
         var tomorrow = Remind.Option.Tomorrow.Date(now, store.Calendar);
-        var draft = Original ?? request.Template ?? new("", "", tomorrow, now, "user");
+        openedRecord = Original;
+        var draft = openedRecord ?? request.Template ?? new("", "", tomorrow, now, "user");
         if (request.Template is not null && draft.DueAt <= now) draft = draft with { DueAt = tomorrow };
         if (draft.Cwd is { } cwd) draft = draft with { Cwd = Look.Abbreviate(cwd, store.Home) };
         Draft = opened = draft;
@@ -151,40 +170,95 @@ internal sealed class EditorModel
 
     internal bool Save()
     {
+        if (request.ReminderID is { } id)
+        {
+            if (store.ChangesOff) { Refusal = store.ChangeRefusal; return false; }
+            if (Original is { Status: ReminderStatus.Scheduled } && Problems is { Count: > 0 } problems)
+            {
+                Refusal = problems[0].Message;
+                return false;
+            }
+            Refusal = store.Save(id, current => Clean(Merge(opened, Draft, current, openedRecord), opened));
+            return Refusal is null;
+        }
         if (!CanSave) return false;
-        var r = Draft with
+        var r = Clean(ForAction(Draft));
+        if ((r.Action, r.Agent, r.SessionID) != (opened.Action, opened.Agent, opened.SessionID)) r = r with { ConfigDir = null };
+        Refusal = store.Add(r) is null ? store.ChangeRefusal ?? $"There are {Reminder.MaxScheduled} scheduled reminders already; close some first." : null;
+        return Refusal is null;
+    }
+
+    internal static Reminder Merge(Reminder opened, Reminder draft, Reminder current, Reminder? original = null)
+    {
+        var merged = current with
         {
-            Title = Reminder.CleanTitle(Draft.Title), Notes = Reminder.CleanNotes(Draft.Notes),
-            LateRules = Draft.LateRules.Select(rule => new LateRule(rule.After, rule.Then, rule.Text))
-                .OrderBy(rule => rule.After).ToValueList(),
+            Title = Pick(opened.Title, draft.Title, current.Title),
+            Notes = Pick(opened.Notes, draft.Notes, current.Notes),
+            DueAt = Pick(opened.DueAt, draft.DueAt, current.DueAt),
+            Action = Pick(opened.Action, draft.Action, current.Action),
+            Agent = Pick(opened.Agent, draft.Agent, current.Agent),
+            SessionID = Pick(opened.SessionID, draft.SessionID, current.SessionID),
+            Cwd = Pick(opened.Cwd, draft.Cwd, current.Cwd),
+            Prompt = Pick(opened.Prompt, draft.Prompt, current.Prompt),
+            CloseWhenDone = Pick(opened.CloseWhenDone, draft.CloseWhenDone, current.CloseWhenDone),
+            Command = Pick(opened.Command, draft.Command, current.Command),
+            Auto = Pick(opened.Auto, draft.Auto, current.Auto),
+            LateRules = Pick(opened.LateRules, draft.LateRules, current.LateRules),
+            Push = Pick(opened.Push, draft.Push, current.Push),
         };
-        r = r.Action switch
+        if (draft.Action != opened.Action)
         {
-            ReminderAction.Remind => r with { SessionID = null, Cwd = HasCommandRule ? r.Cwd : null, Prompt = "", CloseWhenDone = false, Auto = false, Command = "" },
-            ReminderAction.New => r with { SessionID = null, Command = "" },
-            ReminderAction.Resume => r with { Command = "" },
-            _ => r with { SessionID = null, Prompt = "", CloseWhenDone = false },
-        };
-        if (r.Cwd is { Length: > 0 } cwd)
+            var cleaned = ForAction(merged);
+            var baseline = original ?? opened;
+            merged = cleaned with
+            {
+                SessionID = KeepOutsideEdit(opened.SessionID, draft.SessionID, baseline.SessionID, current.SessionID, cleaned.SessionID),
+                Cwd = KeepOutsideEdit(opened.Cwd, draft.Cwd, baseline.Cwd, current.Cwd, cleaned.Cwd),
+                Prompt = KeepOutsideEdit(opened.Prompt, draft.Prompt, baseline.Prompt, current.Prompt, cleaned.Prompt),
+                CloseWhenDone = KeepOutsideEdit(opened.CloseWhenDone, draft.CloseWhenDone, baseline.CloseWhenDone,
+                    current.CloseWhenDone, cleaned.CloseWhenDone),
+                Command = KeepOutsideEdit(opened.Command, draft.Command, baseline.Command, current.Command, cleaned.Command),
+                Auto = KeepOutsideEdit(opened.Auto, draft.Auto, baseline.Auto, current.Auto, cleaned.Auto),
+            };
+        }
+        if ((merged.Action, merged.Agent, merged.SessionID) != (current.Action, current.Agent, current.SessionID))
+            merged = merged with { ConfigDir = null };
+        return merged;
+
+        static T Pick<T>(T opened, T draft, T current) => EqualityComparer<T>.Default.Equals(opened, draft) ? current : draft;
+
+        // A change of action clears its old fields, but a concurrent edit to one of them still wins
+        // when the user did not change that field. Validate the resulting combination under the lock.
+        static T KeepOutsideEdit<T>(T opened, T draft, T baseline, T current, T cleaned) =>
+            EqualityComparer<T>.Default.Equals(opened, draft) && !EqualityComparer<T>.Default.Equals(baseline, current)
+                ? current : cleaned;
+    }
+
+    private static Reminder ForAction(Reminder r) => r.Action switch
+    {
+        ReminderAction.Remind => r with { SessionID = null, Prompt = "", CloseWhenDone = false, Auto = false, Command = "",
+            Cwd = r.LateRules.Any(rule => rule.Then == LateRule.Kind.Command) ? r.Cwd : null },
+        ReminderAction.New => r with { SessionID = null, Command = "" },
+        ReminderAction.Resume => r with { Command = "" },
+        _ => r with { SessionID = null, Prompt = "", CloseWhenDone = false },
+    };
+
+    private static ValueList<LateRule> CleanRules(ValueList<LateRule> rules) =>
+        rules.Select(rule => new LateRule(rule.After, rule.Then, rule.Text)).OrderBy(rule => rule.After).ToValueList();
+
+    private Reminder Clean(Reminder r, Reminder? before = null)
+    {
+        if ((before is null || before.Cwd != Draft.Cwd) && r.Cwd is { Length: > 0 } cwd)
         {
             try { r = r with { Cwd = LaunchPlanner.Directory(cwd, store.Home) }; }
             catch (LaunchError) { }
         }
-        if ((r.Action, r.Agent, r.SessionID) != (opened.Action, opened.Agent, opened.SessionID)) r = r with { ConfigDir = null };
-        if (Original is { } saved)
+        return r with
         {
-            Refusal = store.Save(saved with
-            {
-                Title = r.Title, Notes = r.Notes, DueAt = r.DueAt, Action = r.Action, Agent = r.Agent,
-                SessionID = r.SessionID, Cwd = r.Cwd, Prompt = r.Prompt, CloseWhenDone = r.CloseWhenDone,
-                ConfigDir = r.ConfigDir, Command = r.Command, Auto = r.Auto, LateRules = r.LateRules, Push = r.Push,
-            });
-        }
-        else
-        {
-            Refusal = store.Add(r) is null ? store.ChangeRefusal ?? $"There are {Reminder.MaxScheduled} scheduled reminders already; close some first." : null;
-        }
-        return Refusal is null;
+            Title = before?.Title == Draft.Title ? r.Title : Reminder.CleanTitle(r.Title),
+            Notes = before?.Notes == Draft.Notes ? r.Notes : Reminder.CleanNotes(r.Notes),
+            LateRules = before?.LateRules == Draft.LateRules ? r.LateRules : CleanRules(r.LateRules),
+        };
     }
 
     internal ValueList<PanelFact> FromSession()

@@ -25,7 +25,7 @@ public sealed class CopyForAgentTests
             When you take it on, mark it as seen; when the work is finished, as done:
             agent-reminders seen aaaa0001 --note "<a few words on what you will do>"
             agent-reminders done aaaa0001 --note "<one line on the result>"
-            Claude Code adds its session id by itself; in Codex add --by "$CODEX_THREAD_ID". `seen` works only once the reminder is due or after a session launch: if it is refused because the reminder is early, go on.
+            Claude Code adds its session id by itself; in Codex add --by "$env:CODEX_THREAD_ID". `seen` works only once the reminder is due or after a session launch: if it is refused because the reminder is early, go on.
             """;
         const string end = """
             In PowerShell, if `agent-reminders` is not found, use & 'C:\Sample Folder\Agent Reminders''s Test\agent-reminders.exe' in its place.
@@ -108,7 +108,8 @@ public sealed class CopyForAgentTests
             var binary = input.Need("binary", Json.Text);
             var calendar = TimeZoneInfo.FindSystemTimeZoneById(input.Need("zone", Json.Text));
             var culture = CultureInfo.GetCultureInfo(input.Need("locale", Json.Text).Replace('_', '-'));
-            var expected = vector.Expected is null ? null : ReplaceMacFallback(Json.Text(vector.Expected), binary);
+            var expected = vector.Expected is null ? null : ReplaceMacFallback(Json.Text(vector.Expected), binary)
+                .Replace("$CODEX_THREAD_ID", "$env:CODEX_THREAD_ID", StringComparison.Ordinal);
             Assert.Equal(expected, CopyForAgent.Prompt(reminder, now, binary, calendar, culture));
         });
     }

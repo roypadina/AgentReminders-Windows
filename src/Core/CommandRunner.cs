@@ -4,7 +4,7 @@ using System.Text;
 
 namespace AgentReminders;
 
-internal readonly record struct CommandResult(int Status, bool TimedOut);
+internal readonly record struct CommandResult(int Status, bool TimedOut, string? OutputWarning = null);
 
 internal interface ICommandRunner
 {
@@ -65,8 +65,7 @@ internal sealed class CommandRunner : ICommandRunner
         var env = UserEnvironment();
         cwd = LaunchPlanner.Directory(cwd, Paths.Home(env));
         AppHome.Guard(log);
-        Files.MakeFolder(Path.GetDirectoryName(Path.GetFullPath(log))!);
-        Files.Write(log, []);
+        RemoveOldLogs(Path.GetDirectoryName(Path.GetFullPath(log))!, DateTimeOffset.UtcNow);
         using var program = ProcessTree.Start(Line(command, cwd, env), cwd, env);
         using var data = new MemoryStream();
         var buffer = new byte[16 * 1024];
@@ -119,7 +118,34 @@ internal sealed class CommandRunner : ICommandRunner
         var bytes = new byte[OutputMax];
         Encoding.UTF8.GetEncoder().Convert(output, bytes.AsSpan(0, bytes.Length - note.Length), true, out _, out var used, out _);
         used += Encoding.UTF8.GetBytes(note, bytes.AsSpan(used));
-        Files.Write(log, bytes.AsSpan(0, used));
-        return new(timedOut ? 128 + 9 : program.ExitCode, timedOut);
+        var status = timedOut ? 128 + 9 : program.ExitCode;
+        if (!timedOut) program.CommandFinished();
+        try { Files.Write(log, bytes.AsSpan(0, used)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new(status, timedOut, $"Couldn't save the command output ({log}): {e.Message}");
+        }
+        return new(status, timedOut);
+    }
+
+    /// <summary>For command start and daily app maintenance. Prune only names produced by Reminder.LogName.</summary>
+    internal static void RemoveOldLogs(string runsDirectory, DateTimeOffset now)
+    {
+        AppHome.Guard(runsDirectory);
+        var keep = TimeSpan.FromDays(7);
+        foreach (var path in ClaudeSessions.Entries(runsDirectory))
+        {
+            var name = Path.GetFileName(path);
+            if (name.Length < 14 || name[8] != '-' || !name.EndsWith(".log", StringComparison.Ordinal)
+                || !long.TryParse(name.AsSpan(9, name.Length - 13), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var seconds)
+                || seconds is < -62135596800 or > 253402300799
+                || Reminder.LogName(name[..8], DateTimeOffset.FromUnixTimeSeconds(seconds)) != name)
+                continue;
+            try
+            {
+                if (File.Exists(path) && now - File.GetLastWriteTimeUtc(path) >= keep) Files.Delete(path, TimeSpan.Zero);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
     }
 }

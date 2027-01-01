@@ -59,6 +59,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
             signIn = isOwnCopy ? CleanUp.SignIn() : null;
 
             SystemEvents.PowerModeChanged += OnPower;
+            SystemEvents.TimeChanged += OnTimeChanged;
             SystemEvents.SessionSwitch += OnSession;
             watchingPower = true;
             app.SessionEnding += (_, _) => Stop();
@@ -139,6 +140,8 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         if (e.Mode == PowerModes.Resume) store?.Wake();
     });
 
+    private void OnTimeChanged(object? sender, EventArgs e) => Post(() => store?.Wake());
+
     private void OnSession(object sender, SessionSwitchEventArgs e) => Post(() =>
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
@@ -175,6 +178,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         if (watchingPower)
         {
             SystemEvents.PowerModeChanged -= OnPower;
+            SystemEvents.TimeChanged -= OnTimeChanged;
             SystemEvents.SessionSwitch -= OnSession;
         }
         // The model writes each change under its file lock. Dispose releases the watch and the timers.

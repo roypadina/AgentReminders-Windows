@@ -23,9 +23,13 @@ internal sealed class Prefs
     }
 
     /// <summary>Files are replaced whole. A snapshot never creates the lock file.</summary>
-    internal JsonObject Snapshot()
+    internal JsonObject Snapshot(TimeSpan? patience = null, bool strict = false)
     {
-        lock (gate) return (JsonObject)(Load() ?? new JsonObject()).DeepClone();
+        if (path is null)
+        {
+            lock (gate) return (JsonObject)memory.DeepClone();
+        }
+        return Load(patience) ?? (strict ? throw new IOException("settings.json is unreadable") : new JsonObject());
     }
 
     internal JsonNode? Get(string key)
@@ -34,12 +38,12 @@ internal sealed class Prefs
     }
 
     /// <summary>Null removes the key. A lock or write failure throws.</summary>
-    internal void Set(string key, JsonNode? value)
+    internal void Set(string key, JsonNode? value, TimeSpan? wait = null)
     {
         lock (gate)
         {
-            using var held = path is null ? null : Files.Lock(Path.Combine(Path.GetDirectoryName(path)!, "settings.lock"), LockWait);
-            var stored = Load();
+            using var held = path is null ? null : Files.Lock(Path.Combine(Path.GetDirectoryName(path)!, "settings.lock"), wait ?? LockWait);
+            var stored = Load(wait is null ? null : TimeSpan.Zero);
             var updated = stored ?? new JsonObject();
             if (value is null) updated.Remove(key);
             else updated[key] = Json.Copy(value);
@@ -51,10 +55,10 @@ internal sealed class Prefs
 
     internal void Remove(string key) => Set(key, null);
 
-    private JsonObject? Load()
+    private JsonObject? Load(TimeSpan? patience = null)
     {
         if (path is null) return memory;
         AppHome.Guard(path);
-        return Files.Read(path) is { } data ? Json.TryParse(data) as JsonObject : [];
+        return Files.Read(path, patience) is { } data ? Json.TryParse(data) as JsonObject : [];
     }
 }

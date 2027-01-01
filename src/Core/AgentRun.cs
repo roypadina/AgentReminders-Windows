@@ -71,6 +71,7 @@ internal static class AgentRun
                 var child = StartedProgram.Info(plan.Line(prompt), plan.Cwd, env);
                 if (plan.ConfigDir is { } config) child.Environment["CLAUDE_CONFIG_DIR"] = LaunchPlanner.Directory(config, Paths.Home(env));
                 agent = Process.Start(child)!;
+                end.Started();
                 Files.Claim(StartedPath(runsDir, id));
             }
             catch (Exception e) when (e is LaunchError or Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
@@ -104,8 +105,8 @@ internal static class AgentRun
                 {
                     agent.WaitForExit();
                     var status = agent.ExitCode;
-                    if (status == NotStarted) WriteError(runsDir, id, "Agent Reminders: the agent exited with status 127. Check the terminal for details.");
                     end.Write(status);
+                    if (status == NotStarted) WriteError(runsDir, id, "Agent Reminders: the agent exited with status 127. Check the terminal for details.");
                 }
             }
             if (shell && OperatingSystem.IsWindows())
@@ -170,9 +171,14 @@ internal static class AgentRun
     private sealed class End(string path)
     {
         private readonly Lock gate = new();
-        private readonly long began = Stopwatch.GetTimestamp();
+        private long began = Stopwatch.GetTimestamp();
         private bool written;
         internal int Code { get; private set; }
+
+        internal void Started()
+        {
+            lock (gate) began = Stopwatch.GetTimestamp();
+        }
 
         internal void Write(int code)
         {

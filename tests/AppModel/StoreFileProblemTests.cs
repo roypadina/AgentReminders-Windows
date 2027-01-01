@@ -92,7 +92,7 @@ public sealed class StoreFileProblemTests
     }
 
     [Fact]
-    public void UndoAfterTheCommandChangedTheSameReminderKeepsTheNewRunState()
+    public void UndoAfterTheCommandWroteRunStateDropsTheStaleEdit()
     {
         using var folder = new TestFolder();
         var clock = new Clock();
@@ -106,15 +106,15 @@ public sealed class StoreFileProblemTests
         var ran = clock.Now.Plus(30);
         cli.Mutate(data => data.Reminders = [data.Reminders[0] with { HandledAt = ran, LastRunAt = ran, ExitStatus = 9, SeenAt = ran, AgentBy = "agent-made-up" }]);
         store.Undo();
-        var undone = Assert.Single(cli.Load().Reminders);
-        Assert.Equal("Original", undone.Title);
-        Assert.Equal(ran, undone.HandledAt);
-        Assert.Equal(ran, undone.LastRunAt);
-        Assert.Equal(9, undone.ExitStatus);
-        Assert.Equal("agent-made-up", undone.AgentBy);
-        store.Redo();
-        var redone = Assert.Single(cli.Load().Reminders);
-        Assert.Equal("Edited", redone.Title);
-        Assert.Equal(9, redone.ExitStatus);
+        var kept = Assert.Single(cli.Load().Reminders);
+        Assert.Equal("Edited", kept.Title);
+        Assert.Equal(ran, kept.HandledAt);
+        Assert.Equal(ran, kept.LastRunAt);
+        Assert.Equal(9, kept.ExitStatus);
+        Assert.Equal(ran, kept.SeenAt);
+        Assert.Equal("agent-made-up", kept.AgentBy);
+        Assert.False(store.UndoManager.CanRedo);
+        Assert.Contains("changed elsewhere", store.UndoRefusal);
+        Assert.Null(store.UndoLine);
     }
 }

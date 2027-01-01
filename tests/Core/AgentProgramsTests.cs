@@ -58,6 +58,27 @@ public sealed class AgentProgramsTests : IDisposable
         Assert.Equal([exe], AgentProgram.Find(["claude"], Env(test["npm2"])));
     }
 
+    public static bool HasPinnedNpmFixture => OperatingSystem.IsWindows() &&
+        Environment.GetEnvironmentVariable("AGENT_REMINDERS_PINNED_NPM") is not null;
+
+    [Fact(Skip = "The Agents check supplies a fresh install of the pinned npm agents", SkipUnless = nameof(HasPinnedNpmFixture))]
+    public void PinnedNpmAgentLookupMatchesTheLaunchPlan()
+    {
+        var prefix = Environment.GetEnvironmentVariable("AGENT_REMINDERS_PINNED_NPM")!;
+        var node = AppHome.Resolved(Environment.GetEnvironmentVariable("AGENT_REMINDERS_PINNED_NODE")!);
+        var env = Env(prefix, Path.GetDirectoryName(node)!);
+        var claude = LaunchPlannerTests.Plan(test, LaunchPlannerTests.Reminder(test), env: env);
+        var codex = LaunchPlannerTests.Plan(test, LaunchPlannerTests.Reminder(test, agent: AgentKind.Codex), env: env);
+        var modules = Path.Combine(prefix, "node_modules");
+        var claudeExe = AppHome.Resolved(Path.Combine(modules, "@anthropic-ai", "claude-code", "bin", "claude.exe"));
+        var codexScript = AppHome.Resolved(Path.Combine(modules, "@openai", "codex", "bin", "codex.js"));
+
+        Assert.Equal([claudeExe, "--resume", LaunchPlannerTests.Session, "\n" + LaunchPlannerTests.Hostile],
+            claude.Line(LaunchPlannerTests.Hostile));
+        Assert.Equal([node, codexScript, "resume", "thread.2", "\n" + LaunchPlannerTests.Hostile],
+            codex.Line(LaunchPlannerTests.Hostile));
+    }
+
     [Fact]
     public void EveryOtherScriptAndEveryShellIsRefused()
     {

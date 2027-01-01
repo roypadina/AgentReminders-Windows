@@ -33,7 +33,7 @@ internal sealed class StatusPanelView
             Kind = r.SnoozedUntil is not null ? "Snoozed" : Look.ActionLabel(r),
         }).ToValueList();
         return new(header, rows, next, upcoming.Length, Math.Max(0, upcoming.Length - 5), store.UndoLine,
-            store.UndoLine is null && store.Feedback == Store.CopyFeedback.Menu ? Store.CopyForAgentConfirmation : null,
+            store.UndoRefusal ?? (store.UndoLine is null && store.Feedback == Store.CopyFeedback.Menu ? Store.CopyForAgentConfirmation : null),
             FileBanner(store), total == 0 ? new("No reminders", "Your agents add them with agent-reminders add, or add one yourself.",
                 [new("New Reminder", ActionKind.New, !store.ChangesOff)]) : null);
     }
@@ -46,27 +46,29 @@ internal sealed class StatusPanelView
         var run = r.Effective;
         var plain = run.Action == ReminderAction.Remind;
         var failure = store.Failures.GetValueOrDefault(r.Id);
+        var pending = store.PendingResultMessage(r.Id);
         var late = store.LateNote(r);
         var when = Look.DueLine(r, store.Now);
         var ago = when == "now" ? when : when[8..];
-        var (pill, statusSymbol) = (failure, late) switch
+        var (pill, statusSymbol) = (pending, failure, late) switch
         {
-            (not null, _) => (Look.Failed(run) with { Short = null }, "exclamationmark.triangle"),
-            (_, not null) => (new Pill(late, Tone.Turn), "clock.badge.exclamationmark"),
+            (not null, _, _) => (new Pill("Saving result", Tone.Waiting), "hourglass"),
+            (_, not null, _) => (Look.Failed(run) with { Short = null }, "exclamationmark.triangle"),
+            (_, _, not null) => (new Pill(late, Tone.Turn), "clock.badge.exclamationmark"),
             _ => (new Pill(when == "now" ? "Due now" : "Was" + when[3..], Tone.Turn), "bell.badge"),
         };
         var row = new ReminderRow(r.Id, r.Title, Look.ActionLabel(run), Look.Symbol(run), failure is null ? Tone.Turn : Tone.Fix,
             failure is not null || late is not null ? ago : "", failure is not null || plain && r.Notes.Length > 0 ? null : Look.Summary(run, store.Home),
-            failure?.Message ?? (plain && r.Notes.Length > 0 ? Look.Line(Look.Extras(r), Look.Context(run, store.Home)) : Look.Extras(r)),
+            pending ?? failure?.Message ?? (plain && r.Notes.Length > 0 ? Look.Line(Look.Extras(r), Look.Context(run, store.Home)) : Look.Extras(r)),
             [pill], Strong: true);
-        var step = failure is not null ? run.Action == ReminderAction.Command ? "See what went wrong, then run it again" : "Try again, or look at it in the window"
+        var step = pending ?? (failure is not null ? run.Action == ReminderAction.Command ? "See what went wrong, then run it again" : "Try again, or look at it in the window"
             : run.Action switch
             {
                 ReminderAction.Resume => $"Let {run.Agent.Title()} pick it up again",
                 ReminderAction.New => $"Let {run.Agent.Title()} start on it",
                 ReminderAction.Command => "Run the command",
                 _ => "Do it, then mark it done",
-            };
+            });
         var done = new ActionButton("Done", ActionKind.Done, !store.ChangesOff, Prominent: plain && first,
             Tip: "Mark as Done: it happened", Symbol: "checkmark");
         var action = plain ? done : NotificationContent.RunButton(store, r, shortTitle: true, prominent: first) with

@@ -151,13 +151,20 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         if (store.AppMode == Store.Mode.Fixture) Sync();
     }
 
-    internal void ShowNote(string title, string text, string file = "reminders.json")
+    internal Guid ShowNote(string title, string text, string file = "reminders.json")
     {
         EndPreview(Why.Replaced);
         if (note is not null) Remove(note, EndedBy.App, Why.Replaced);
         note = new(Guid.NewGuid(), NoticeKind.Note, Title: title, Text: text, File: file);
+        var id = note.ID;
         Announce($"{title}. {text}");
         Sync();
+        return id;
+    }
+
+    internal void ClearNote(Guid? id)
+    {
+        if (note is { } current && current.ID == id) Remove(current, EndedBy.App, Why.Resolved);
     }
 
     private bool EndPreview(Why why)
