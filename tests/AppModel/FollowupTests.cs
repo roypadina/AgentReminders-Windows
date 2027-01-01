@@ -558,7 +558,7 @@ public sealed class FollowupTests
             IsRemote = _ => true, TypingPause = TimeSpan.FromSeconds(10),
             Exists = path => { checkedPaths.Add(path); return Directory.Exists(path); },
         };
-        void Refresh(){ _ = model.VisibleProblems().ToArray(); _ = model.Buttons; }
+        void Refresh() { _ = model.VisibleProblems().ToArray(); _ = model.Buttons; }
         store.Changed += Refresh;
         Refresh();
         model.Update(r => r with { Cwd = current });
@@ -604,11 +604,85 @@ public sealed class FollowupTests
         Assert.Contains(store.PanelDue, x => x.Id == main.Id);
     }
 
+    [Theory]
+    [InlineData("undo")]
+    [InlineData("undoPending")]
+    [InlineData("alwaysOn")]
+    public async Task UndoAutoDuringManualThenRestart(string scenario)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120) };
+        var file = Seed(folder, row);
+        var gate = new TaskCompletionSource<(string?, string)>();
+        var fake = new ModelFakes { OnLaunch = (_, req) => {
+            req.Confirm?.Invoke();
+            Assert.True(Files.Claim(AgentRun.StartedPath(folder["runs"], req.RunID!)));
+            return gate.Task;
+        }};
+        using (var store = fake.Store(file, clock, prefs: On(), home: folder.Path))
+        {
+            store.Start();
+            if (scenario != "alwaysOn") Assert.Null(store.Save(row.Id, r => r with { Auto = false }));
+            var run = store.Run(row.Id, shown: store.Reminder(row.Id));
+            Assert.NotNull(run);
+            Assert.Single(fake.Launches);
+            if (scenario != "alwaysOn") store.Undo();
+            Assert.True(store.Reminder(row.Id)!.Auto);
+            Assert.True(file.Load().Reminders[0].Auto);
+            if (scenario == "undoPending")
+            {
+                using var held = Files.Lock(folder["reminders.lock"], TimeSpan.Zero);
+                gate.SetResult((null, ""));
+                await run;
+                Assert.True(store.ResultPending(row.Id));
+            }
+        }
+        fake.OnLaunch = null;
+        clock.Now = row.DueAt;
+        using var restarted = fake.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
+        restarted.Start();
+        await restarted.AutomaticDrain;
+        Assert.Equal(new[]{ false }, fake.Launches.Select(l => l.Request.Automatic).ToArray());
+        Assert.Contains(restarted.PanelDue, r => r.Id == row.Id);
+    }
+
+    [Fact]
+    public async Task RetryAfterPreflightInterruptionUsesNewToken()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock);
+        var file = Seed(folder, row);
+        var first = new ModelFakes { OnLaunch = (_, req) => new TaskCompletionSource<(string?, string)>().Task };
+        using (var store = first.Store(file, clock, prefs: On(), home: folder.Path))
+        {
+            store.Start();
+            Assert.Single(first.Launches);
+        }
+        var fake = new ModelFakes { OnLaunch = (_, req) => {
+            Files.Claim(AgentRun.StartedPath(folder["runs"], req.RunID!));
+            return new TaskCompletionSource<(string?, string)>().Task;
+        }};
+        using (var second = fake.Store(new(file.Path), clock, prefs: On(), home: folder.Path))
+        {
+            second.Start();
+            Assert.Contains("before this could run", second.Failures[row.Id].Message);
+            Assert.NotNull(second.Run(row.Id, shown: second.Reminder(row.Id)));
+            var attempt = Assert.Single(fake.Launches);
+            Assert.True(File.Exists(AgentRun.StartedPath(folder["runs"], attempt.Request.RunID!)));
+        }
+        using var after = new ModelFakes().Store(new(file.Path), clock, prefs: On(), home: folder.Path);
+        after.Start();
+        await after.AutomaticDrain;
+        Assert.Contains("before the result was known", after.Failures[row.Id].Message);
+    }
+
     /// <summary>Whatever happens in between: Undo and Redo launch nothing, and a planned time that had its run never runs by itself again.</summary>
     [Fact]
     public async Task NoOrderOfActionsRunsAPlannedTimeTwice()
     {
-        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 12, 13];
+        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 12, 13, 14, 14];
         var (byItself, undone) = (0, 0);
         for (var seed = 0; seed < 200; seed++)
         {
@@ -650,7 +724,7 @@ public sealed class FollowupTests
             {
                 var launches = fake.Launches.Count;
                 var action = often[random.Next(often.Length)];
-                story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other" }[action]);
+                story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other", "auto" }[action]);
                 switch (action)
                 {
                     case 0: _ = store.Run(row.Id, shown: store.Reminder(row.Id)); break;
@@ -675,6 +749,7 @@ public sealed class FollowupTests
                         ran.Clear(); // the user asks for it once more
                         if (now is { } running) now = running with { Snoozed = true };
                         break;
+                    case 14: store.Save(row.Id, r => r with { Auto = !r.Auto }); break;
                     case 13: other?.TrySetResult((null, "")); for (var i = 0; i < 20; i++) await Task.Yield(); break;
                     case 11: clock.Now = clock.Now.Plus(random.Next(1, 90)); store.Tick(); break;
                     default:

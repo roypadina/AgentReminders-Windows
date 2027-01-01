@@ -61,7 +61,10 @@ internal sealed partial class Store
         try
         {
             // Marked on disk before it starts: if the app ends meanwhile, its planned time must not run again by itself.
-            if (r.Auto && ClaimPath(r) is { } path) Files.Claim(path, System.Text.Encoding.UTF8.GetBytes(runID));
+            // Also without automatic runs: they can be turned on while it runs.
+            var token = System.Text.Encoding.UTF8.GetBytes(runID);
+            if (ClaimPath(r) is { } path && !Files.Claim(path, token) && !(Files.Read(path, TimeSpan.Zero) is { } before && Started(path, before)))
+                Files.Write(path, token); // the interrupted run that is tried again had not started
         }
         catch (Exception error) when (PreferenceProblem(error))
         {

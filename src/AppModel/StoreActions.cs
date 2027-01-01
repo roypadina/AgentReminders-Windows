@@ -175,7 +175,7 @@ internal sealed partial class Store
     internal string? Save(Reminder draft) => Save(draft.Id,
         current => EditorModel.Merge(Reminder(draft.Id) ?? current, draft, current));
 
-    internal string? Save(string id, Func<Reminder, Reminder> edit)
+    internal string? Save(string id, Func<Reminder, Reminder> edit, Func<string, bool>? folderExists = null)
     {
         string? problem = null;
         Reminder? moved = null;
@@ -186,7 +186,7 @@ internal sealed partial class Store
             try
             {
                 var old = list[i];
-                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false);
+                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false, folderExists);
                 if (old.DueAt != list[i].DueAt) moved = old;
             }
             catch (global::AgentReminders.Reminder.Refusal refusal) { problem = refusal.Message; }

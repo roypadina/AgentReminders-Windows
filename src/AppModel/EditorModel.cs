@@ -302,7 +302,7 @@ internal sealed class EditorModel
                         throw Reminder.Refusal.Invalid(ReloadMessage);
                 }
                 return Clean(merged, opened);
-            });
+            }, FolderExists); // answered a moment ago: nothing waits for the network while the file is locked
             return Refusal is null;
         }
         if (!CanSave) return false;
@@ -374,7 +374,7 @@ internal sealed class EditorModel
     {
         if ((before is null || before.Cwd != Draft.Cwd) && r.Cwd is { Length: > 0 } cwd)
         {
-            try { r = r with { Cwd = LaunchPlanner.Directory(cwd, store.Home) }; }
+            try { r = r with { Cwd = LaunchPlanner.Directory(cwd, store.Home, FolderExists) }; }
             catch (LaunchError) { }
         }
         return r with

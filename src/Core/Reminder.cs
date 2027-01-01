@@ -354,13 +354,14 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return ClearAgentMarks() with { Status = ReminderStatus.Scheduled, ClosedAt = null, ClosedBy = "", SnoozedUntil = null };
     }
 
-    internal Reminder Edited(Func<Reminder, Reminder> change, DateTimeOffset? now = null, string? home = null, bool checkUnusedFolder = true)
+    internal Reminder Edited(Func<Reminder, Reminder> change, DateTimeOffset? now = null, string? home = null, bool checkUnusedFolder = true,
+        Func<string, bool>? folderExists = null)
     {
         if (Status != ReminderStatus.Scheduled) throw Refusal.NotScheduled(Status);
         var r = change(this);
         var moved = r.DueAt != DueAt;
         if (moved) r = r with { SnoozedUntil = null, HandledAt = null };
-        var problems = r.Problems(moved ? now : null, home, checkUnusedFolder);
+        var problems = r.Problems(moved ? now : null, home, checkUnusedFolder, folderExists);
         if (problems.Count != 0) throw Refusal.Invalid(problems[0].Message);
         return r;
     }
