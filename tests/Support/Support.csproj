@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>AgentReminders.TestSupport</AssemblyName>
+    <RootNamespace>AgentReminders</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Core/Core.csproj" />
+    <ProjectReference Include="../../src/AppModel/AppModel.csproj" />
+    <InternalsVisibleTo Include="agent-reminders" />
+    <InternalsVisibleTo Include="AgentReminders" />
+    <InternalsVisibleTo Include="AgentReminders.AppModel" />
+    <InternalsVisibleTo Include="AgentReminders.TestSupport" />
+    <InternalsVisibleTo Include="AgentReminders.Core.Tests" />
+    <InternalsVisibleTo Include="AgentReminders.AppModel.Tests" />
+    <InternalsVisibleTo Include="AgentReminders.Windows.Tests" />
+  </ItemGroup>
+</Project>

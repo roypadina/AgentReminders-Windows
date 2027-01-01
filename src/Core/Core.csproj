@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Everything without a screen: builds and is tested on every system. The command line is native code, so nothing here may need reflection. -->
+  <PropertyGroup>
+    <AssemblyName>AgentReminders.Core</AssemblyName>
+    <RootNamespace>AgentReminders</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../external/AgentReminders/docs/agent-usage.md" LogicalName="agent-usage.md" />
+    <InternalsVisibleTo Include="agent-reminders" />
+    <InternalsVisibleTo Include="AgentReminders" />
+    <InternalsVisibleTo Include="AgentReminders.AppModel" />
+    <InternalsVisibleTo Include="AgentReminders.TestSupport" />
+    <InternalsVisibleTo Include="AgentReminders.Core.Tests" />
+    <InternalsVisibleTo Include="AgentReminders.AppModel.Tests" />
+    <InternalsVisibleTo Include="AgentReminders.Windows.Tests" />
+  </ItemGroup>
+</Project>

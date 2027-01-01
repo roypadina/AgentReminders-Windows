@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The app's own logic without a window: builds and is tested on every system. -->
+  <PropertyGroup>
+    <AssemblyName>AgentReminders.AppModel</AssemblyName>
+    <RootNamespace>AgentReminders</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Core.csproj" />
+    <InternalsVisibleTo Include="agent-reminders" />
+    <InternalsVisibleTo Include="AgentReminders" />
+    <InternalsVisibleTo Include="AgentReminders.AppModel" />
+    <InternalsVisibleTo Include="AgentReminders.TestSupport" />
+    <InternalsVisibleTo Include="AgentReminders.Core.Tests" />
+    <InternalsVisibleTo Include="AgentReminders.AppModel.Tests" />
+    <InternalsVisibleTo Include="AgentReminders.Windows.Tests" />
+  </ItemGroup>
+</Project>

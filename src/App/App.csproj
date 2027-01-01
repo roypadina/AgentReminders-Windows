@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>AgentReminders</AssemblyName>
+    <RootNamespace>AgentReminders.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- The shared kit stores its own small file by reflection. The app's data never is. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <ApplicationIcon>Resources/AgentReminders.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Core.csproj" />
+    <ProjectReference Include="../AppModel/AppModel.csproj" />
+    <ProjectReference Include="../../external/PadinaDesignSystem/windows/PadinaDesign/PadinaDesign.csproj" />
+    <ProjectReference Include="../../external/PadinaDesignSystem/windows/PadinaKit/PadinaKit.csproj" />
+    <EmbeddedResource Include="../../external/AgentReminders/docs/icon-beta.png" LogicalName="icon.png" />
+    <EmbeddedResource Include="Resources/AgentReminders.ico" LogicalName="AgentReminders.ico" />
+    <InternalsVisibleTo Include="AgentReminders.Windows.Tests" />
+  </ItemGroup>
+  <!-- Update feed, its key and the relay for reports: given by a release build, empty in a build from source. -->
+  <Import Project="../../external/PadinaDesignSystem/windows/PadinaKit.targets" />
+</Project>
