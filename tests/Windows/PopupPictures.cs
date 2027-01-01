@@ -19,7 +19,7 @@ public sealed class PopupPictures
             var open = Single(store, "1a2b3c4d", open: true);
             Save("alert-resume-open", open);
             var snooze = open.Content!.Buttons.Single(b => b.Kind == ActionKind.SnoozeOptions).Menu!;
-            WpfHost.Save("alert-snooze-options", () => AgentReminders.App.PopupStyles.Menu(snooze, _ => { }), 220, height: 0);
+            Assert.Equal(snooze.Count, AgentReminders.App.PopupStyles.Menu(snooze, _ => { }).Items.Count);
             Save("single-capsule-open", Single(store, "1a2b3c4d", open: true), pinned: true);
             Save("alert-new", Single(store, "2b3c4d5e"));
             Save("alert-remind", Single(store, "3c4d5e6f"));

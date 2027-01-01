@@ -63,7 +63,7 @@ public sealed class MainWindowsTests
                 view.Refresh();
                 CheckContainers();
 
-                view.Search.Value = "Reminder 0012";
+                LiveFocus.Descendants(view.Search).OfType<TextBox>().First().Text = "Reminder 0012"; // as typed: Value from code does not call the app
                 view.Refresh();
                 Assert.Single(view.List.Items);
                 view.Reveal("000007cf");
