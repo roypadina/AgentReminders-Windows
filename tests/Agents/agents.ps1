@@ -233,6 +233,9 @@ function Test-AgentDiscovery([string]$LiveHome) {
         '*.PinnedNpmAgentLookupMatchesTheLaunchPlan', '--zero-tests-policy', 'strict') 0 $LiveHome -Variables @{
         AGENT_REMINDERS_PINNED_NPM = $prefix
         AGENT_REMINDERS_PINNED_NODE = $node
+        # No build helper may outlive this call: it would hold files in the made-up home.
+        MSBUILDDISABLENODEREUSE = '1'
+        UseSharedCompilation = 'false'
     }
     Write-Output 'ok: app launch planner finds the pinned agents and uses the expected arguments'
 
