@@ -16,6 +16,7 @@ internal sealed class ReminderEditor : ContentControl
 {
     private readonly Store store;
     private readonly EditorModel model;
+    private readonly EditorRequest request;
     private readonly Action<EditorRequest?> close;
     private readonly PDStack form = V(12);
     private readonly Border actionDetails = new();
@@ -45,7 +46,7 @@ internal sealed class ReminderEditor : ContentControl
     internal ReminderEditor(Store store, EditorRequest request, Action<EditorRequest?> close,
         IEnumerable<ClaudeSessions.RecentSession>? recent = null)
     {
-        (this.store, this.close) = (store, close);
+        (this.store, this.request, this.close) = (store, request, close);
         model = new(store, request, recent);
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
@@ -53,9 +54,11 @@ internal sealed class ReminderEditor : ContentControl
         PDHint.SetText(title, "Check the deploy on staging");
         title.TextChanged += (_, _) =>
         {
+            model.Touch(Reminder.Field.Title);
             title.FlowDirection = Direction(title.Text);
             Edit(r => r with { Title = title.Text });
         };
+        WatchFocus(title, Reminder.Field.Title);
         var titleRow = new PDBlock(V(4, Fill(title, left: Text("Title", PDFont.BodyStrong).Margin(0, 0, 14)),
             ProblemLine(Reminder.Field.Title)));
         var notes = Area("Notes", model.Draft.Notes, (r, value) => r with { Notes = value }, Reminder.Field.Notes, false);
@@ -64,6 +67,7 @@ internal sealed class ReminderEditor : ContentControl
         // The kit restores its last value on focus loss. Keep the invalid draft's message
         // until the user edits the time again or explicitly chooses a quick time.
         var timeBox = LiveFocus.Descendants(due).OfType<TextBox>().Single();
+        WatchFocus(due, Reminder.Field.When);
         timeBox.PreviewLostKeyboardFocus += (_, _) =>
         {
             var invalid = timeProblem.Length > 0 ? timeBox.Text : null;
@@ -77,6 +81,7 @@ internal sealed class ReminderEditor : ContentControl
         };
         timeBox.TextChanged += (_, _) =>
         {
+            model.Touch(Reminder.Field.When);
             pendingTime = timeBox.Text != TimeZoneInfo.ConvertTime(due.Value, TimeZoneInfo.Local).ToString("t", CultureInfo.CurrentCulture);
             if (!leavingTime || due.Problem.Length > 0) timeProblem = due.Problem;
             if (timeProblem.Length > 0) due.Problem = "";
@@ -89,6 +94,7 @@ internal sealed class ReminderEditor : ContentControl
         var quick = new PDFlow(6, Remind.Quick.Select(option => Button(EditorModel.QuickTitle(option), () =>
         {
             timeProblem = "";
+            model.Touch(Reminder.Field.When);
             model.Quick(option);
             due.Value = model.Draft.DueAt;
             Refresh();
@@ -230,7 +236,7 @@ internal sealed class ReminderEditor : ContentControl
                 Area("Command", draft.Command, (r, value) => r with { Command = value }, Reminder.Field.Command, showLabel: false), folder));
         if (model.ShowAuto)
             groups.Children.Add(new PDGroup("", model.AutoCaption, null,
-                Toggle("Run automatically", "bolt.fill", draft.Auto, value => Edit(r => r with { Auto = value })),
+                Toggle("Run automatically", "bolt.fill", draft.Auto, value => EditField(Reminder.Field.Auto, r => r with { Auto = value })),
                 ProblemLine(Reminder.Field.Auto)));
         actionDetails.Child = groups;
     }
@@ -312,8 +318,10 @@ internal sealed class ReminderEditor : ContentControl
         if (rule.Then is LateRule.Kind.Prompt or LateRule.Kind.Command)
         {
             var name = rule.Then == LateRule.Kind.Prompt ? "Prompt instead" : "Command instead";
-            body.Children.Add(new PDBlock(new PDEditor(name, rule.Text, value =>
-                ChangeRule(index, draft => new LateRule(draft.After, draft.Then, value)), 64)));
+            var editor = new PDEditor(name, rule.Text, value =>
+                ChangeRule(index, draft => new LateRule(draft.After, draft.Then, value)), 64);
+            WatchFocus(editor, Reminder.Field.Late);
+            body.Children.Add(new PDBlock(editor));
         }
         return body;
     }
@@ -339,6 +347,7 @@ internal sealed class ReminderEditor : ContentControl
 
     private void ChangeRule(int index, Func<LateRule, LateRule> edit)
     {
+        model.Touch(Reminder.Field.Late);
         model.ChangeRule(index, edit);
         Refresh();
     }
@@ -356,16 +365,31 @@ internal sealed class ReminderEditor : ContentControl
     private PDField Field(string name, string value, Func<Reminder, string, Reminder> change, Reminder.Field field,
         double width, bool mono = false, string hint = "", UIElement? button = null)
     {
-        var line = new PDField(name, value, text => Edit(r => change(r, text)), width: width, mono: mono, hint: hint, button: button);
+        var line = new PDField(name, value, text => EditField(field, r => change(r, text)), width: width, mono: mono, hint: hint, button: button);
+        WatchFocus(line.Box, field);
         problems.Add((field, line));
         return line;
     }
 
     private PDBlock Area(string name, string value, Func<Reminder, string, Reminder> change, Reminder.Field field, bool code = true, bool showLabel = true)
     {
-        var editor = new PDEditor(name, value, text => Edit(r => change(r, text)), code: code);
+        var editor = new PDEditor(name, value, text => EditField(field, r => change(r, text)), code: code);
+        WatchFocus(editor, field);
         problems.Add((field, editor));
         return new PDBlock(showLabel ? V(5, Text(name, PDFont.Body), editor) : editor);
+    }
+
+    private void WatchFocus(FrameworkElement control, Reminder.Field field) => control.IsKeyboardFocusWithinChanged += (_, _) =>
+    {
+        if (control.IsKeyboardFocusWithin || !form.IsEnabled) return;
+        model.Touch(field);
+        Refresh();
+    };
+
+    private void EditField(Reminder.Field field, Func<Reminder, Reminder> change)
+    {
+        model.Touch(field);
+        Edit(change);
     }
 
     private TextBlock ProblemLine(Reminder.Field field)
@@ -387,7 +411,7 @@ internal sealed class ReminderEditor : ContentControl
         }
         reload.Visibility = model.SavedChanged ? Visibility.Visible : Visibility.Collapsed;
         reloadButton.IsEnabled = model.CanReload && !running;
-        var errors = model.ReadOnly ? [] : model.Problems;
+        var errors = model.ReadOnly ? [] : model.VisibleProblems().ToArray();
         foreach (var (field, element) in problems)
         {
             var words = field == Reminder.Field.When && timeProblem.Length > 0 ? timeProblem
@@ -485,8 +509,19 @@ internal sealed class ReminderEditor : ContentControl
             case ActionKind.Close: close(null); return;
             case ActionKind.Save: if (timeProblem.Length == 0 && model.Save()) { close(null); return; } break;
             case ActionKind.Reopen:
-                if (model.Reopen()) { close(null); return; }
-                error = store.ChangeRefusal;
+                var keepDraft = HasUnsavedChanges;
+                if (model.Reopen(keepDraft))
+                {
+                    error = null;
+                    if (!keepDraft && !model.ReadOnly && Window.GetWindow(this) is { } window && window.Content == this)
+                    {
+                        var refreshed = new ReminderEditor(store, this.request, close, model.Recents);
+                        window.Title = refreshed.Heading;
+                        window.Content = refreshed;
+                        return;
+                    }
+                }
+                else error = store.ChangeRefusal;
                 break;
             case ActionKind.Duplicate: if (model.Duplicate() is { } request) { close(request); return; } break;
             case ActionKind.CopyForAgent: error = null; await model.CopyForAgent(); break;

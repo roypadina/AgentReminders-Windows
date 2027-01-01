@@ -205,4 +205,67 @@ public sealed class EditorReviewTests
         Assert.False(ran);
         Assert.Empty(fakes.Launches);
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReopenShowsTheSavedReminderAndKeepsTypedChanges(bool draftDirty)
+    {
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Before", clock.Now.Plus(300), clock.Now, "user");
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = [row]);
+        using var store = new ModelFakes().Store(file, clock, Store.Mode.Fixture);
+        if (!draftDirty) Assert.True(store.Close([row.Id], ReminderStatus.Done));
+        var model = new EditorModel(store, new(row.Id));
+        if (draftDirty)
+        {
+            model.Update(r => r with { Title = "Typed title" });
+            Assert.True(store.Close([row.Id], ReminderStatus.Done));
+        }
+        file.Mutate(data => data.Reminders = [store.Reminder(row.Id)! with { Notes = "Saved elsewhere" }]);
+
+        Assert.True(model.Reopen());
+        Assert.False(model.ReadOnly);
+        Assert.Equal(ReminderStatus.Scheduled, model.Original?.Status);
+        if (!draftDirty)
+        {
+            Assert.Equal(model.Original, model.Draft);
+            Assert.False(model.SavedChanged);
+            Assert.False(model.Dirty);
+        }
+        else
+        {
+            Assert.Equal("Typed title", model.Draft.Title);
+            Assert.True(model.Dirty);
+            Assert.True(model.Save());
+            Assert.Equal("Typed title", store.Reminder(row.Id)?.Title);
+            Assert.Equal("Saved elsewhere", store.Reminder(row.Id)?.Notes);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReopeningADueAutomaticReminderWaitsForAClick(bool repeats)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Example", clock.Now.Plus(-120), clock.Now, "user")
+        {
+            Status = ReminderStatus.Dismissed, ClosedAt = clock.Now, Auto = true,
+            Action = ReminderAction.New, Prompt = "Read the note.", Cwd = folder.Path,
+            Repeating = repeats ? new(new Repeat.Rule.Cron(new Cron("* * * * *"))) : null,
+        };
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = [row]);
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock, prefs: Prefs.Memory((LaunchSettings.Key.AllowAutomaticRuns, true)));
+        store.Start();
+        var model = new EditorModel(store, new(row.Id));
+        Assert.True(model.Reopen());
+        store.Tick();
+        Assert.Equal(ReminderStatus.Scheduled, model.Original?.Status);
+        if (repeats) Assert.True(model.Original!.DueAt > row.DueAt);
+        Assert.Empty(fakes.Launches);
+    }
 }

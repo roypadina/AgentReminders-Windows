@@ -247,7 +247,6 @@ internal sealed partial class Store : IDisposable
                 {
                     try
                     {
-                        if (!Directory.Exists(runs) || (System.IO.File.GetAttributes(runs) & FileAttributes.ReparsePoint) != 0) return;
                         var at = DateTimeOffset.UtcNow;
                         CommandRunner.RemoveOldLogs(runs, at);
                         TerminalLauncher.RemoveOldRuns(runs, at);
@@ -294,7 +293,7 @@ internal sealed partial class Store : IDisposable
             if (started && shownFailure != failure)
             {
                 shownFailure = failure;
-                Panels.ShowNote("Reminders File Problem", failure + ".");
+                Panels.ShowNote("Reminders File Problem", failure + ".", "reminders.json");
             }
             return false;
         }
@@ -422,7 +421,7 @@ internal sealed partial class Store : IDisposable
             if (started && File.Repaired)
             {
                 File.Repaired = false;
-                Panels.ShowNote("Reminders File Was Unreadable", File.RepairMessage ?? "Agent Reminders started with an empty list.");
+                Panels.ShowNote("Reminders File Was Unreadable", File.RepairMessage ?? "Agent Reminders started with an empty list.", "reminders.json");
             }
             if (started && ChangesOff) CheckFile();
             if (started && handle && AppMode == Mode.App)

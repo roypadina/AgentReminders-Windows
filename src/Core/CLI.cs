@@ -395,11 +395,26 @@ internal static partial class CLI
                 1, lateRules: true);
             if (o.Values.Count == 0 && o.Flags.All(flag => flag == "json") && o.LateRules.Count == 0)
                 throw new Usage("edit needs at least one option to change");
+            var id = o.Positional[0];
+            string? boundID = null;
+            Exception? lookupError = null;
+            if (o.Value("prompt-file") == "-" || o.Value("run-file") == "-")
+            {
+                // Resolve the prefix before waiting for input. Input errors still come first.
+                try
+                {
+                    var file = Load();
+                    boundID = file.Reminders[Index(id, file)].Id;
+                }
+                catch (Exception e) when (e is Usage or Failure) { lookupError = e; }
+            }
             var prompt = o.Has("prompt-file") ? ReadText(o, "prompt", "prompt-file", Reminder.PromptMaxBytes, "prompt", "32 KB") : null;
             var command = o.Has("run-file") ? ReadText(o, "run", "run-file", Reminder.CommandMaxBytes, "command", "8 KB", command: true) : null;
+            if (lookupError is not null) throw lookupError;
             var saved = Mutate(file =>
             {
-                var i = Index(o.Positional[0], file);
+                var i = boundID is null ? Index(id, file) : file.Reminders.FindIndex(r => r.Id == boundID);
+                if (i < 0) throw new Failure($"no reminder {id}");
                 var r = file.Reminders[i];
                 if (r.Status != ReminderStatus.Scheduled) throw new Failure($"{r.Id}: {Reminder.Refusal.NotScheduled(r.Status).Message}");
                 var changed = Apply(o, r, adding: false, prompt, command);

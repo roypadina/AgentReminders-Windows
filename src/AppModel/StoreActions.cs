@@ -197,6 +197,25 @@ internal sealed partial class Store
 
     internal bool CanCopyForAgent(string id) => Reminder(id) is not null && global::AgentReminders.CopyForAgent.Accepts(id);
 
+    internal bool SnoozeShown(IReadOnlyList<Reminder> shown, Remind.Option option)
+    {
+        var until = option.Date(clock.Now, Calendar);
+        if (!Apply(shown.Select(r => r.Id), "Snooze", r => r.Snoozed(until, Now),
+                Why.Snoozed, shown: shown, kind: ActionKind.Snooze)) return false;
+        Count("snoozed");
+        return true;
+    }
+
+    internal bool ReopenShown(IReadOnlyList<Reminder> shown) => Apply(shown.Select(r => r.Id), "Reopen", r =>
+    {
+        var reopened = r.Reopened();
+        if (!reopened.Auto || reopened.State(Now) != ReminderState.Due) return reopened;
+        // Bring it back for a click, even if the repeat has a newer due time.
+        var pending = new List<Reminder> { reopened };
+        global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar);
+        return pending[0];
+    }, shown: shown);
+
     internal async Task<bool> CopyForAgent(string id, CopyFeedback feedback = CopyFeedback.Menu)
     {
         if (Reminder(id) is not { } r || global::AgentReminders.CopyForAgent.Prompt(r, Now, Binary, Calendar) is not { } prompt)

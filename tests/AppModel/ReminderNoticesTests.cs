@@ -210,4 +210,34 @@ public sealed class ReminderNoticesTests
         store.Tick();
         return store;
     }
+
+    [Fact]
+    public void ACountedOverflowReminderChimesWhenItsGroupIsShown()
+    {
+        var clock = new Clock();
+        var rows = Enumerable.Range(1, 6).Select(i => new Reminder(i.ToString("x8"), $"Reminder {i}",
+            i == 6 ? clock.Now.Plus(60) : clock.Now, clock.Now, "user")).ToArray();
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = rows.ToValueList());
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock);
+        store.Start();
+        var visible = store.Panels.View.Rows.Select(r => r.Item.ID).ToArray();
+        Assert.Equal(5, visible.Length);
+        store.Panels.Shown(visible);
+        Assert.Equal(1, fakes.Sounds);
+
+        clock.Now = rows[^1].DueAt;
+        store.Tick();
+        Assert.Equal(6, store.Panels.View.Rows.Count);
+        var counted = store.Panels.View.Rows.Select(r => r.Item.ID).Except(visible).ToArray();
+        Assert.Single(counted);
+        store.Panels.Shown(visible);
+        Assert.Equal(1, fakes.Sounds);
+        store.Panels.Shown(visible, counted);
+        Assert.Equal(2, fakes.Sounds);
+        store.Panels.Shown(visible, counted);
+        Assert.Equal(2, fakes.Sounds);
+    }
+
 }

@@ -610,4 +610,50 @@ public sealed partial class CLITests : IDisposable
             Assert.Equal(text, store.Load().Reminders.Last().Command);
         }
     }
+
+    [Theory]
+    [InlineData("--prompt-file", false)]
+    [InlineData("--run-file", false)]
+    [InlineData("--prompt-file", true)]
+    [InlineData("--run-file", true)]
+    public void ShortEditIdStaysBoundWhileReadingStdin(string option, bool originalRemains)
+    {
+        var original = new Reminder("abcd0001", "Original", T0.Plus(3600), T0, "user")
+        {
+            Action = option == "--run-file" ? ReminderAction.Command : ReminderAction.New,
+            Cwd = home.Path, Prompt = "Original prompt", Command = "echo original",
+        };
+        var replacement = original with { Id = "abcd0002", Title = "Other reminder" };
+        store = new(home["reminders.json"]);
+        store.Mutate(data => data.Reminders = [original]);
+        var reads = 0;
+        var result = CLI.Run(["edit", "abcd", option, "-"], store, env, T0, stdin: () =>
+        {
+            reads++;
+            new ReminderStore(store.Path, lockWait: TimeSpan.Zero).Mutate(data =>
+                data.Reminders = originalRemains ? [original with { Title = "Updated title" }, replacement] : [replacement]);
+            return Encoding.UTF8.GetBytes("Updated text");
+        }, currentDirectory: home.Path);
+        var saved = store.Load().Reminders;
+        Assert.Equal(1, reads);
+        Assert.Equal(replacement, Assert.Single(saved, r => r.Id == replacement.Id));
+        Assert.Equal(originalRemains ? 0 : 1, result.Status);
+        if (!originalRemains) Assert.DoesNotContain(saved, r => r.Id == original.Id);
+        else
+        {
+            var edited = Assert.Single(saved, r => r.Id == original.Id);
+            Assert.Equal("Updated title", edited.Title);
+            Assert.Equal("Updated text", option == "--run-file" ? edited.Command : edited.Prompt);
+        }
+    }
+
+    [Fact]
+    public void EditReportsAStdinInputErrorBeforeAMissingId()
+    {
+        var result = CLI.Run(["edit", "abcd", "--prompt-file", "-"], store, env, T0,
+            stdin: () => [], currentDirectory: home.Path);
+        Assert.Equal(2, result.Status);
+        Assert.Contains("the prompt is empty", result.Error);
+    }
+
 }

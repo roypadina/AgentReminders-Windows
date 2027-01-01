@@ -134,6 +134,12 @@ internal sealed class CommandRunner : ICommandRunner
     /// <summary>For command start and daily app maintenance. Prune only names produced by Reminder.LogName.</summary>
     internal static void RemoveOldLogs(string runsDirectory, DateTimeOffset now)
     {
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runsDirectory));
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         AppHome.Guard(runsDirectory);
         var keep = TimeSpan.FromDays(7);
         foreach (var path in ClaudeSessions.Entries(runsDirectory))
@@ -146,7 +152,8 @@ internal sealed class CommandRunner : ICommandRunner
                 continue;
             try
             {
-                if (File.Exists(path) && now - File.GetLastWriteTimeUtc(path) >= keep) Files.Delete(path, TimeSpan.Zero);
+                if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
+                    now - File.GetLastWriteTimeUtc(path) >= keep) Files.Delete(path, TimeSpan.Zero);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }

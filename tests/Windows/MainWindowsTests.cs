@@ -111,6 +111,82 @@ public sealed class MainWindowsTests
         });
     }
 
+    [Theory]
+    [InlineData("Run Now", true)]
+    [InlineData("Mark as Done", true)]
+    [InlineData("Dismiss", false)]
+    [InlineData("Snooze", false)]
+    public async Task OpenReminderMenusRefuseAnOccurrenceThatMoved(string action, bool topMenu)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            var clock = new Clock();
+            using var store = Fixtures.EmptyStore(clock);
+            var row = new Reminder("abcd0001", "Example", clock.Now, clock.Now, "user") { Action = ReminderAction.New };
+            var other = new Reminder("abcd0002", "Another", clock.Now, clock.Now, "user");
+            store.Change(null, list => list.AddRange([row, other]));
+            var host = new Host();
+            var windows = new MainWindows(store, host);
+            var commands = new AgentRemindersApp(store, host, windows, new MainPage(store, host, windows));
+            store.Selection.Add(row.Id);
+            if (action == "Snooze") store.Selection.Add(other.Id);
+
+            Action invoke;
+            if (topMenu)
+            {
+                var reminderMenu = commands.Menu.Items.OfType<MenuItem>().Single(item => (string)item.Header == "_Reminder");
+                reminderMenu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, reminderMenu));
+                var item = reminderMenu.Items.OfType<MenuItem>().Single(item => (string)item.Header ==
+                    (action == "Run Now" ? Look.Primary(row) : action));
+                Assert.True(item.IsEnabled);
+                invoke = () => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, item));
+            }
+            else
+            {
+                var entry = commands.ContextEntries().OfType<PDMenuEntry>().Single(item => item.Title == action);
+                if (action == "Snooze")
+                    entry = entry.Items!.OfType<PDMenuEntry>().Single(item => item.Title == Remind.Option.Hour1.Title());
+                Assert.True(entry.Enabled);
+                invoke = entry.Run!;
+            }
+
+            var moved = row with { DueAt = clock.Now.Plus(120) };
+            store.File.Mutate(data => data.Reminders = [moved, other]);
+            invoke();
+            Assert.Equal(moved, store.Reminder(row.Id));
+            Assert.Equal(other, store.Reminder(other.Id));
+            Assert.Empty(store.Failures);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MainWindowShowsWhyAStaleUndoOrRedoWasRefused(bool redo)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            var clock = new Clock();
+            using var store = Fixtures.EmptyStore(clock);
+            var row = new Reminder("abcd0001", "Example", clock.Now.Plus(60), clock.Now, "user");
+            store.Change(null, list => list.Add(row));
+            Assert.Null(store.Save(row with { Title = "Changed title" }));
+            if (redo) store.Undo();
+            var host = new Host();
+            var view = new MainPage(store, host, new MainWindows(store, host));
+            store.File.Mutate(data => data.Reminders = [row with { Title = "Saved elsewhere" }]);
+
+            Assert.True(view.Press(redo ? Key.Y : Key.Z, ModifierKeys.Control, onList: false, editingText: false));
+            view.Refresh();
+            Layout(view, 820, 640);
+            Assert.Contains(LiveFocus.Descendants(view).OfType<TextBlock>(),
+                line => line.Text.Contains("a reminder changed elsewhere", StringComparison.Ordinal));
+            Assert.Equal("Saved elsewhere", store.Reminder(row.Id)?.Title);
+        });
+    }
+
     private static bool RaiseKey(UIElement target, Key key, bool ctrl = false)
     {
         var source = PresentationSource.FromVisual(target)!;
@@ -194,6 +270,91 @@ public sealed class MainWindowsTests
                     }
                     Assert.True(reused, "Scrolling should reuse a row container for another reminder.");
                 }
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task ATouchedEditorFieldShowsItsProblemAndLeavesOtherFieldsQuiet()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(async () =>
+        {
+            using var store = Fixtures.EmptyStore(new Clock());
+            var editor = new ReminderEditor(store, new(), _ => { });
+            var window = new PDWindow(editor.Heading, editor, 665, 690);
+            try
+            {
+                window.Show();
+                window.Activate();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Assert.DoesNotContain("The title is empty", VisibleWords());
+                Assert.False(Find<PDButton>(editor, "Save").IsEnabled);
+
+                var title = Find<TextBox>(editor, "Title");
+                Assert.True(title.Focus());
+                Assert.True(Find<TextBox>(editor, "Notes").Focus());
+                Assert.Contains("The title is empty", VisibleWords());
+                title.Text = "Example";
+                Find<RadioButton>(editor, "Start a new session").IsChecked = true;
+                var prompt = Find<TextBox>(editor, "Prompt");
+                Assert.DoesNotContain("The prompt is empty", VisibleWords());
+                Assert.Equal("", AutomationProperties.GetItemStatus(prompt));
+                prompt.Text = " ";
+                Assert.Contains("The prompt is empty", VisibleWords());
+                Assert.Equal("The prompt is empty", AutomationProperties.GetItemStatus(prompt));
+                Assert.DoesNotContain("A folder is needed to start the session in", VisibleWords());
+                Assert.False(Find<PDButton>(editor, "Save").IsEnabled);
+            }
+            finally { window.Close(); }
+
+            IEnumerable<string> VisibleWords() => LiveFocus.Descendants(editor).OfType<TextBlock>()
+                .Where(line => line.IsVisible).Select(line => line.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReopenKeepsTheSheetOpenWithTheSavedReminderOrTheTypedDraft(bool typed)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(async () =>
+        {
+            var clock = new Clock();
+            using var store = Fixtures.EmptyStore(clock);
+            var row = new Reminder("abcd0001", "Example", clock.Now.Plus(60), clock.Now, "user");
+            store.Change(null, list => list.Add(row));
+            if (!typed) Assert.True(store.Close([row.Id], ReminderStatus.Done));
+            var closed = false;
+            var editor = new ReminderEditor(store, new(row.Id), _ => closed = true);
+            var window = new PDWindow(editor.Heading, editor, 665, 690);
+            try
+            {
+                window.Show();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                if (typed)
+                {
+                    Find<TextBox>(editor, "Title").Text = "Typed title";
+                    Assert.True(store.Close([row.Id], ReminderStatus.Done));
+                }
+                store.File.Mutate(data => data.Reminders = [store.Reminder(row.Id)! with { Title = "Saved title", Notes = "Saved notes" }]);
+                Click(Find<PDButton>(editor, "Reopen"));
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Assert.True(window.IsVisible);
+                Assert.False(closed);
+                var reopened = Assert.IsType<ReminderEditor>(window.Content);
+                Assert.Equal(typed ? "Typed title" : "Saved title", Find<TextBox>(reopened, "Title").Text);
+                Assert.Equal(ReminderStatus.Scheduled, store.Reminder(row.Id)?.Status);
+                if (typed)
+                {
+                    Click(Find<PDButton>(reopened, "Save"));
+                    Assert.True(closed);
+                    Assert.Equal("Typed title", store.Reminder(row.Id)?.Title);
+                    Assert.Equal("Saved notes", store.Reminder(row.Id)?.Notes);
+                }
+                else Assert.Equal("Saved notes", Find<TextBox>(reopened, "Notes").Text);
             }
             finally { window.Close(); }
         });

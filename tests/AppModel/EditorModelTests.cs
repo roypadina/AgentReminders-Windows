@@ -214,4 +214,40 @@ public sealed class EditorModelTests
         Assert.Equal("~", editor.Draft.Cwd);
         Assert.StartsWith("Made-up session — ~", editor.RecentTitle(session));
     }
+
+    [Theory]
+    [InlineData("New", "Prompt")]
+    [InlineData("Resume", "Session")]
+    [InlineData("Command", "Command")]
+    public void NewEditorShowsOnlyTouchedFieldsBeforeSave(string action, string requiredField)
+    {
+        var required = Enum.Parse<Reminder.Field>(requiredField);
+        using var store = Fixtures.EmptyStore(new Clock());
+        var model = new EditorModel(store, new());
+        Assert.Empty(model.VisibleProblems());
+        Assert.False(model.CanSave);
+        model.Touch(Reminder.Field.Title);
+        Assert.Equal(Reminder.Field.Title, Assert.Single(model.VisibleProblems()).Field);
+        model.Update(r => r with { Title = "Example", Action = Enum.Parse<ReminderAction>(action) });
+        Assert.Empty(model.VisibleProblems());
+        Assert.False(model.CanSave);
+        model.Touch(required);
+        Assert.Equal(required, Assert.Single(model.VisibleProblems()).Field);
+        Assert.False(model.Save());
+        Assert.Contains(model.VisibleProblems(), p => p.Field == Reminder.Field.Folder);
+    }
+
+    [Fact]
+    public void ExistingEditorsShowSavedProblemsBeforeTheFieldIsTouched()
+    {
+        var clock = new Clock();
+        using var store = Fixtures.EmptyStore(clock);
+        var row = new Reminder("abcd0001", "Example", clock.Now.Plus(60), clock.Now, "user") { Action = ReminderAction.New };
+        store.File.Mutate(data => data.Reminders = [row]);
+        store.Tick();
+        var model = new EditorModel(store, new(row.Id));
+        Assert.Contains(model.VisibleProblems(), p => p.Field == Reminder.Field.Prompt);
+        Assert.False(model.CanSave);
+    }
+
 }

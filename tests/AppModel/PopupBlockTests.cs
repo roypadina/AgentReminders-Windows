@@ -73,7 +73,7 @@ public sealed class PopupBlockTests
     {
         using var store = Fixtures.SampleStore(new Clock());
         var r = store.Reminder("1a2b3c4d")!;
-        var note = new AlertItem(Guid.NewGuid(), NoticeKind.Note, Title: "Reminders File Problem");
+        var note = new AlertItem(Guid.NewGuid(), NoticeKind.Note, Title: "Reminders File Problem", File: "reminders.json");
         var mark = new AlertItem(ReminderNotices.Id(r), NoticeKind.Mark, r, Mark: Reminder.AgentMark.Seen);
         var noteCard = NotificationContent.Card(store, note, PopupStyle.Hairline);
         var markCard = NotificationContent.Card(store, mark, PopupStyle.Hairline);

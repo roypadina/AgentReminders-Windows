@@ -42,8 +42,7 @@ internal static class NotificationContent
             NoticeKind.Reminder when item.Reminder is { } r => Due(store, r, oneLine, hairline),
             NoticeKind.Ran when item.Reminder is { } r => Ran(store, r, oneLine, hairline),
             NoticeKind.Mark when item.Reminder is { } r && item.Mark is { } mark => Mark(r, mark),
-            NoticeKind.Note => new CardContent("File problem", item.Title ?? "", Tone.Fix, "exclamationmark.triangle",
-                item.File ?? "reminders.json", Quote: item.Text, Close: new("Dismiss", ActionKind.Close, Tip: "Dismiss this note", Symbol: "xmark", Display: ButtonDisplay.Icon)),
+            NoticeKind.Note => Note(item),
             NoticeKind.Preview when item.Preview is { } @case => Preview(@case, hairline),
             _ => new CardContent("", "", Tone.Quiet, "bell"),
         };
@@ -51,6 +50,14 @@ internal static class NotificationContent
         return style == PopupStyle.Capsule
             ? content with { Headline = content.Title, Title = content.Place ?? "", Place = null, Subtitle = Look.Line(content.When, content.Subtitle) }
             : content with { Headline = content.Title, Title = "" };
+    }
+
+    private static CardContent Note(AlertItem item)
+    {
+        var fileProblem = item.File is "reminders.json" or "settings.json";
+        return new(fileProblem ? "File problem" : "Reminder", item.Title ?? "", fileProblem ? Tone.Fix : Tone.News,
+            fileProblem ? "exclamationmark.triangle" : "info.circle", item.File, Quote: item.Text,
+            Close: new("Dismiss", ActionKind.Close, Tip: "Dismiss this note", Symbol: "xmark", Display: ButtonDisplay.Icon));
     }
 
     internal static CardContent Block(IReadOnlyCollection<PopupRow> rows)

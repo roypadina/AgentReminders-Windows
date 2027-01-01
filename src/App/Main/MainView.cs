@@ -28,7 +28,7 @@ internal sealed class MainView : DockPanel
     private ValueList<ListGroup>? sections;
     private ValueList<FilterItem>? filters;
     private EmptyList? emptyState;
-    private (string? Problem, string? ClipboardProblem, bool Copied) notices;
+    private (string? Problem, string? ClipboardProblem, string? UndoRefusal, bool Copied) notices;
     private bool filling, queued, searchFromModel;
     private int reveals;
 
@@ -284,13 +284,15 @@ internal sealed class MainView : DockPanel
 
     private void UpdateNotice()
     {
-        var next = (Problem: StatusPanelView.FileBanner(store), store.ClipboardProblem,
+        var next = (Problem: StatusPanelView.FileBanner(store), store.ClipboardProblem, store.UndoRefusal,
             Copied: store.CopiedForAgent is not null && store.Feedback == Store.CopyFeedback.Menu);
         if (notices == next) return;
-        var announce = next.ClipboardProblem != notices.ClipboardProblem ? next.ClipboardProblem : next.Problem != notices.Problem ? next.Problem : null;
+        var announce = next.UndoRefusal != notices.UndoRefusal && next.UndoRefusal is not null ? next.UndoRefusal
+            : next.ClipboardProblem != notices.ClipboardProblem ? next.ClipboardProblem : next.Problem != notices.Problem ? next.Problem : null;
         notices = next;
         notice.Child = V(6,
             next.Problem is null ? null : new PDBanner(next.Problem).Margin(10, 0, 10, 5),
+            next.UndoRefusal is null ? null : new PDBanner(next.UndoRefusal).Margin(10, 0, 10, 5),
             next.ClipboardProblem is null ? null : new PDBanner(next.ClipboardProblem).Margin(10, 0, 10, 5),
             next.Copied ? new PDBanner(Store.CopyForAgentConfirmation, PDGlyph.Check, PDRole.Done).Margin(10, 0, 10, 5) : null);
         if (announce is not null) Announce(notice, announce);

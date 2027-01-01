@@ -147,9 +147,13 @@ internal sealed class Popups : IPopups
         if (wanted != view || !WindowsWelcomesNotifications()) return;
 
         if (view.Item is not { } item || face.ActualWidth <= 0 || face.ActualHeight <= 0) return;
-        store?.Panels.Shown(item.Kind == NoticeKind.Block
-            ? face.VisibleRows().Select(row => row.Item.ID)
-            : [item.ID]);
+        if (item.Kind == NoticeKind.Block)
+        {
+            var drawn = face.DrawnRows().Select(row => row.Item.ID).ToHashSet();
+            var counted = view.Rows.Where(row => !drawn.Contains(row.Item.ID)).Select(row => row.Item.ID);
+            store?.Panels.Shown(face.VisibleRows().Select(row => row.Item.ID), counted);
+        }
+        else store?.Panels.Shown([item.ID]);
         if (announcement is not { } text) return;
         announcement = null;
         UIElementAutomationPeer.CreatePeerForElement(window)?.RaiseNotificationEvent(

@@ -224,4 +224,37 @@ public sealed class CommandRunnerTests : IDisposable
     }
 
     public void Dispose() => test.Dispose();
+
+    [Fact]
+    public void PruningKeepsLinksInsideTheRunsFolder()
+    {
+        Assert.SkipUnless(!OperatingSystem.IsWindows(), "Portable symlink test.");
+        using var folder = new TestFolder();
+        var runs = folder.Folder("runs");
+        var target = folder.Write("Keep me", "outside.txt");
+        var link = folder["runs", "abcd0001-101.log"];
+        File.CreateSymbolicLink(link, target);
+        var now = DateTimeOffset.UtcNow;
+        File.SetLastWriteTimeUtc(target, now.AddDays(-9).UtcDateTime);
+        CommandRunner.RemoveOldLogs(runs, now.AddDays(8));
+        Assert.True(File.Exists(target));
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
+
+    [Fact]
+    public void PruningLeavesTheTargetOfALinkedRunsFolderAlone()
+    {
+        Assert.SkipUnless(!OperatingSystem.IsWindows(), "Portable symlink test.");
+        using var folder = new TestFolder();
+        var target = folder.Folder("target");
+        var file = folder.Write("Keep me", "target", "abcd0001-101.log");
+        var runs = folder["runs"];
+        Directory.CreateSymbolicLink(runs, target);
+        var now = DateTimeOffset.UtcNow;
+        File.SetLastWriteTimeUtc(file, now.AddDays(-8).UtcDateTime);
+        CommandRunner.RemoveOldLogs(runs, now);
+        CommandRunner.RemoveOldLogs(runs + System.IO.Path.DirectorySeparatorChar, now);
+        Assert.True(File.Exists(file));
+    }
+
 }

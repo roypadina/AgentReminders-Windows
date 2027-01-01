@@ -117,13 +117,14 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     }
 
     /// <summary>Starts a mark's lifetime only when its notification is visible, alone or in a group.</summary>
-    internal void Shown(IEnumerable<Guid> ids)
+    internal void Shown(IEnumerable<Guid> ids, IEnumerable<Guid>? counted = null)
     {
         if (waitingSounds.Count == 0 && waitingAnnouncements.Count == 0 && marks.All(mark => mark.ShownAt is not null)) return;
         var visible = ids.ToHashSet();
         var now = store.CurrentTime;
         // Rate-limit what actually plays. Sounds for notices delivered together coalesce.
-        if (waitingSounds.RemoveWhere(visible.Contains) != 0 && store.PlaySound &&
+        var audible = counted is null ? visible : visible.Concat(counted).ToHashSet();
+        if (waitingSounds.RemoveWhere(audible.Contains) != 0 && store.PlaySound &&
             (lastSound is null || now.Since(lastSound.Value) >= 5))
         {
             lastSound = now;
@@ -151,8 +152,10 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         if (store.AppMode == Store.Mode.Fixture) Sync();
     }
 
-    internal Guid ShowNote(string title, string text, string file = "reminders.json")
+    internal Guid ShowNote(string title, string text, string? file = null)
     {
+        // News about a run never covers a problem with the file.
+        if (note?.File == "reminders.json" && file is not ("reminders.json" or "settings.json")) return Guid.Empty;
         EndPreview(Why.Replaced);
         if (note is not null) Remove(note, EndedBy.App, Why.Replaced);
         note = new(Guid.NewGuid(), NoticeKind.Note, Title: title, Text: text, File: file);

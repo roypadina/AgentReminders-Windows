@@ -214,4 +214,37 @@ public sealed class TerminalLauncherTests : IDisposable
     }
 
     public void Dispose() => test.Dispose();
+
+    [Fact]
+    public void PruningKeepsLinksInsideTheRunsFolder()
+    {
+        Assert.SkipUnless(!OperatingSystem.IsWindows(), "Portable symlink test.");
+        using var folder = new TestFolder();
+        var runs = folder.Folder("runs");
+        var target = folder.Write("Keep me", "outside.txt");
+        var link = folder["runs", Guid.NewGuid().ToString("D") + ".prompt.md"];
+        File.CreateSymbolicLink(link, target);
+        var now = DateTimeOffset.UtcNow;
+        File.SetLastWriteTimeUtc(target, now.AddDays(-9).UtcDateTime);
+        TerminalLauncher.RemoveOldRuns(runs, now.AddDays(8));
+        Assert.True(File.Exists(target));
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
+
+    [Fact]
+    public void PruningLeavesTheTargetOfALinkedRunsFolderAlone()
+    {
+        Assert.SkipUnless(!OperatingSystem.IsWindows(), "Portable symlink test.");
+        using var folder = new TestFolder();
+        var target = folder.Folder("target");
+        var file = folder.Write("Keep me", "target", Guid.NewGuid().ToString("D") + ".prompt.md");
+        var runs = folder["runs"];
+        Directory.CreateSymbolicLink(runs, target);
+        var now = DateTimeOffset.UtcNow;
+        File.SetLastWriteTimeUtc(file, now.AddDays(-8).UtcDateTime);
+        TerminalLauncher.RemoveOldRuns(runs, now);
+        TerminalLauncher.RemoveOldRuns(runs + System.IO.Path.DirectorySeparatorChar, now);
+        Assert.True(File.Exists(file));
+    }
+
 }

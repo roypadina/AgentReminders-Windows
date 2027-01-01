@@ -211,6 +211,12 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
 
     internal static void RemoveOldRuns(string runsDir, DateTimeOffset now)
     {
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runsDir));
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         AppHome.Guard(runsDir);
         foreach (var path in ClaudeSessions.Entries(runsDir))
         {
@@ -218,7 +224,8 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             if (!AgentRun.IsValidID(Path.GetFileName(path).Split('.')[0])) continue;
             try
             {
-                if (File.Exists(path) && now - File.GetLastWriteTimeUtc(path) > Keep) Files.Delete(path, TimeSpan.Zero);
+                if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
+                    now - File.GetLastWriteTimeUtc(path) > Keep) Files.Delete(path, TimeSpan.Zero);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }

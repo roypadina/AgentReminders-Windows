@@ -219,4 +219,47 @@ public sealed class StoreRunTests
             return Release.Task;
         }
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EarlierRunNewsUsesTheReminderCategoryAndYieldsToRecovery(bool recovered)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Example", clock.Now, clock.Now, "user")
+            { Action = ReminderAction.New, Prompt = "Read the note.", Cwd = folder.Path, Auto = true };
+        var file = new ReminderStore(folder["reminders.json"]);
+        file.Mutate(data => data.Reminders = [row]);
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => release.Task };
+        using var store = fakes.Store(file, clock, prefs: Prefs.Memory((LaunchSettings.Key.AllowAutomaticRuns, true)));
+        store.Start();
+        Assert.Single(fakes.Launches);
+        if (recovered)
+        {
+            folder.Write("{broken", "reminders.json");
+            store.Tick();
+            Assert.Equal("Reminders File Was Unreadable", store.Panels.View.Item?.Title);
+        }
+        file.Mutate(data => data.Reminders = [row with { Prompt = "Updated prompt" }]);
+        release.SetResult((null, ""));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+
+        var view = store.Panels.View;
+        var card = view.Item?.Kind == NoticeKind.Note ? view.Content!
+            : Assert.Single(view.Rows, r => r.Item.Kind == NoticeKind.Note).Content;
+        if (recovered)
+        {
+            Assert.Equal("File problem", card.State);
+            Assert.Equal(Tone.Fix, card.Tone);
+            Assert.Equal("Reminders File Was Unreadable", card.Headline ?? card.Title);
+            Assert.DoesNotContain(fakes.Announcements, words => words.StartsWith("Earlier run finished", StringComparison.Ordinal));
+        }
+        else
+        {
+            Assert.Equal("Reminder", card.State);
+            Assert.Equal(Tone.News, card.Tone);
+            Assert.Null(card.Place);
+        }
+    }
 }

@@ -60,8 +60,8 @@ internal sealed class AgentRemindersApp
         {
             if (e.OriginalSource != menu) return;
             menu.Items.Clear();
-            var ids = store.Selection.ToArray();
-            foreach (var entry in entries(ids)) menu.Items.Add(Item(entry, chosen => Run(chosen, ids)));
+            var shown = ShownSelection();
+            foreach (var entry in entries(shown.Select(r => r.Id).ToArray())) menu.Items.Add(Item(entry, chosen => Run(chosen, shown)));
         };
         return menu;
     }
@@ -91,11 +91,11 @@ internal sealed class AgentRemindersApp
 
     internal IEnumerable<PDMenuEntry?> ContextEntries()
     {
-        var ids = store.Selection.ToArray();
-        return Menus.Selection(store, ids).Select(ContextEntry).ToArray();
+        var shown = ShownSelection();
+        return Menus.Selection(store, shown.Select(r => r.Id)).Select(ContextEntry).ToArray();
 
         PDMenuEntry? ContextEntry(MenuEntry entry) => entry.Separator ? null : new(entry.Title,
-            () => Run(entry, ids), Key: entry.Gesture ?? "", Enabled: entry.Enabled, Items: entry.Children?.Select(ContextEntry).ToArray());
+            () => Run(entry, shown), Key: entry.Gesture ?? "", Enabled: entry.Enabled, Items: entry.Children?.Select(ContextEntry).ToArray());
     }
 
     internal bool Press(Key key, ModifierKeys modifiers, bool onList, bool editingText)
@@ -129,11 +129,14 @@ internal sealed class AgentRemindersApp
             (keys.Contains("Shift") ? ModifierKeys.Shift : ModifierKeys.None));
     }
 
-    internal void Run(MenuEntry entry) => Run(entry, store.Selection.ToArray());
+    private Reminder[] ShownSelection() => store.Selection.Select(store.Reminder).OfType<Reminder>().ToArray();
 
-    private void Run(MenuEntry entry, string[] ids)
+    internal void Run(MenuEntry entry) => Run(entry, ShownSelection());
+
+    private void Run(MenuEntry entry, Reminder[] shown)
     {
         if (!entry.Enabled) return;
+        var ids = shown.Select(r => r.Id).ToArray();
         var id = entry.ReminderID;
         switch (entry.Kind)
         {
@@ -147,22 +150,22 @@ internal sealed class AgentRemindersApp
             case ActionKind.Undo: if (CanUndo) store.Undo(); break;
             case ActionKind.Redo: if (CanRedo) store.Redo(); break;
             case ActionKind.Edit: if (id is not null) store.Edit(id); break;
-            case ActionKind.Run: if (id is not null) _ = RunNow(id); break;
-            case ActionKind.Done: store.Close(ids, ReminderStatus.Done); break;
-            case ActionKind.Dismiss: store.Close(ids, ReminderStatus.Dismissed); break;
-            case ActionKind.Reopen: store.Reopen(ids); break;
-            case ActionKind.Snooze: if (entry.Option is { } option) store.Snooze(ids, option); break;
+            case ActionKind.Run: if (shown.FirstOrDefault(r => r.Id == id) is { } r) _ = RunNow(r); break;
+            case ActionKind.Done: store.Close(ids, ReminderStatus.Done, shown: shown); break;
+            case ActionKind.Dismiss: store.Close(ids, ReminderStatus.Dismissed, shown: shown); break;
+            case ActionKind.Reopen: store.ReopenShown(shown); break;
+            case ActionKind.Snooze: if (entry.Option is { } option) store.SnoozeShown(shown, option); break;
             case ActionKind.Delete: store.Delete(ids); break;
             case ActionKind.CopyID: _ = store.CopyIDs(ids); break;
             case ActionKind.CopyForAgent: if (id is not null) _ = store.CopyForAgent(id); break;
         }
     }
 
-    private async Task RunNow(string id)
+    private async Task RunNow(Reminder shown)
     {
-        if (store.Reminder(id) is not { } reminder) return;
-        var due = reminder.State(store.Now) == ReminderState.Due;
-        var task = store.Run(id);
+        var id = shown.Id;
+        var due = shown.State(store.Now) == ReminderState.Due;
+        var task = store.Run(id, shown: shown);
         var error = task is null ? store.Failures.GetValueOrDefault(id)?.Message ?? store.ChangeRefusal : await task;
         if (!due && error is not null && Window.GetWindow(view) is { IsVisible: true } owner)
             PDWindow.Tell(owner, "Run Now Failed", error);
