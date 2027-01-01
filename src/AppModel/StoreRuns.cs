@@ -127,7 +127,8 @@ internal sealed partial class Store
                     var its = Path.Combine(folder, global::AgentReminders.Reminder.LogName(id, start)!);
                     try
                     {
-                        if (System.IO.File.Exists(log)) Files.Replace(log, its, TickWait);
+                        var written = log;
+                        if (System.IO.File.Exists(written)) await Task.Run(() => Files.Replace(written, its));
                         log = its;
                     }
                     catch (Exception error) when (PreferenceProblem(error)) { }
