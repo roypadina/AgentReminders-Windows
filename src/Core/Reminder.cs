@@ -371,17 +371,17 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return latest > FireAt ? ClearAgentMarks() with { DueAt = latest.Value, SnoozedUntil = null, HandledAt = null } : this;
     }
 
-    /// <summary>Advance a finished occurrence in the same transaction. A failed command can stay due for a manual retry
-    /// while its successor gets the remaining occurrences.</summary>
+    /// <summary>The app and CLI call this in the same change that closed the old occurrence, so Undo takes both back.
+    /// A failed command stays due; its next time replaces it (<see cref="Roll"/>), so failures never pile up.</summary>
     internal static void FollowSeries(List<Reminder> reminders, DateTimeOffset now, TimeZoneInfo? calendar = null,
-        Func<Reminder, bool>? exclude = null, string? completedCommand = null)
+        Func<Reminder, bool>? exclude = null)
     {
         var count = reminders.Count;
         for (var i = 0; i < count; i++)
         {
             var old = reminders[i];
             if (old.Repeating is not { } series || exclude?.Invoke(old) == true ||
-                old.Id != completedCommand && old.Status is not (ReminderStatus.Done or ReminderStatus.Expired)) continue;
+                old.Status is not (ReminderStatus.Done or ReminderStatus.Expired)) continue;
             reminders[i] = old with { Repeating = null };
             if (series.Left <= 0 || series.Next(old.DueAt, now, calendar) is not { } next) continue;
             var id = NewID(reminders.Select(r => r.Id).ToHashSet(StringComparer.Ordinal));

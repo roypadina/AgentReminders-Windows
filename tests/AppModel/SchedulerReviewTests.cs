@@ -17,7 +17,7 @@ public sealed class SchedulerReviewTests
     [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 0)]
-    [InlineData(1, 23)]
+    [InlineData(0, 23)]
     public async Task RunningCronSavesOnceAndAdvancesFromCompletion(int left, int exit)
     {
         using var folder = new TestFolder();
@@ -44,6 +44,58 @@ public sealed class SchedulerReviewTests
         Assert.Equal(exit == 0 ? clock.Now : null, recorded[0].ClosedAt);
         Assert.Equal(left + 1, recorded.Count);
         if (left > 0) Assert.Equal(r.DueAt.Plus(180), recorded[1].DueAt);
+    }
+
+    [Fact]
+    public async Task ARepeatingCommandThatKeepsFailingStaysOneReminder()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Session(1, clock.Now) with { Action = ReminderAction.Command, Cwd = folder.Path, Command = "test",
+            Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *"))) };
+        var file = Seed(null, r);
+        var fakes = new ModelFakes();
+        var calls = 0;
+        fakes.OnCommand = (_, _, _) => { calls++; return Task.FromResult((23, false)); };
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        await store.AutomaticDrain;
+        for (var minute = 1; minute < 4; minute++)
+        {
+            Assert.Equal(minute, calls);
+            var only = Assert.Single(file.Load().Reminders);
+            Assert.Equal(r.DueAt.Plus(60 * (minute - 1)), only.DueAt);
+            Assert.Equal("The command exited with status 23", store.Failures[r.Id].Message);
+            clock.Now = clock.Now.Plus(60);
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+    }
+
+    [Fact]
+    public async Task AFailedRunCountsAsOneOfItsTimesOnce()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Session(1, clock.Now) with { Action = ReminderAction.Command, Cwd = folder.Path, Command = "test",
+            Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: 1) };
+        var file = Seed(null, r);
+        var fakes = new ModelFakes();
+        var calls = 0;
+        fakes.OnCommand = (_, _, _) => { calls++; return Task.FromResult((23, false)); };
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        await store.AutomaticDrain;
+        await store.Run(r.Id)!; // the same time again, by a click
+        for (var minute = 0; minute < 3; minute++)
+        {
+            clock.Now = clock.Now.Plus(60);
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+        Assert.Equal(3, calls);
+        Assert.Equal(ReminderStatus.Scheduled, Assert.Single(file.Load().Reminders).Status);
+        Assert.Equal("The command exited with status 23", store.Failures[r.Id].Message);
     }
 
     [Theory]

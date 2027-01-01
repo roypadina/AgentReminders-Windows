@@ -232,7 +232,15 @@ internal sealed partial class Store : IDisposable
         if (loaded && AppMode == Mode.App && Now.Since(lastPrune) > 86_400 &&
             (Reminders.All(r => r.Status == ReminderStatus.Scheduled || Now.Since(r.ClosedAt ?? Now) <= global::AgentReminders.Reminder.KeepClosed)
              || Change(null, list => global::AgentReminders.Reminder.Prune(list, Now), resync: false)))
+        {
             lastPrune = Now;
+            if (File.RunsDirectory is { } runs)
+                _ = Task.Run(() =>
+                {
+                    try { CommandRunner.RemoveOldLogs(runs, DateTimeOffset.UtcNow); }
+                    catch (Exception error) when (PreferenceProblem(error)) { }
+                });
+        }
         if (loaded && busyMutation && !Reminders.Any(r => r.NeedsHandling(Now) || r.NeedsRoll(Now, Calendar)))
             ClearBusy();
         Sync(handle: loaded && File.Busy is null);
@@ -364,8 +372,7 @@ internal sealed partial class Store : IDisposable
             if (started && File.Repaired)
             {
                 File.Repaired = false;
-                Panels.ShowNote("Reminders File Was Unreadable",
-                    "Agent Reminders moved it to reminders.broken.json beside it and started with an empty list.");
+                Panels.ShowNote("Reminders File Was Unreadable", File.RepairMessage ?? "Agent Reminders started with an empty list.");
             }
             if (started && ChangesOff) CheckFile();
             if (started && handle && AppMode == Mode.App)

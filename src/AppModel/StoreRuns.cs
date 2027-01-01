@@ -51,7 +51,7 @@ internal sealed partial class Store
     }
 
     private sealed record RunResult(Reminder Notice, string? Session, DateTimeOffset Start, DateTimeOffset End,
-        AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output);
+        AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output, string? Warning);
     private readonly Dictionary<string, RunResult> pendingResults = [];
     private readonly Dictionary<string, Guid> pendingNotes = [];
 
@@ -83,7 +83,7 @@ internal sealed partial class Store
             ? Guid.NewGuid().ToString("D") : null;
         var session = r.Action == ReminderAction.Resume ? r.SessionID : newSession;
         var request = new LaunchRequest(settings, automatic is not null, unavailable, newSession, automatic?.RunID, confirm);
-        string? failure = null, log = null;
+        string? failure = null, log = null, warning = null;
         LaunchError? planError = null;
         int? status = null;
         var oldFailure = failures.GetValueOrDefault(id);
@@ -104,7 +104,7 @@ internal sealed partial class Store
                 var folder = File.RunsDirectory ?? Path.Combine(Home, "runs");
                 log = Path.Combine(folder, name);
                 var ran = await commands.Run(plan.Command, plan.Cwd, log);
-                status = ran.Status;
+                (status, warning) = (ran.Status, ran.OutputWarning);
                 failure = ran.TimedOut ? "The command did not finish within 10 minutes and was stopped" :
                     ran.Status == 0 ? null : FormattableString.Invariant($"The command exited with status {ran.Status}");
                 if (automatic is not null && File.RunsDirectory is { } runs)
@@ -136,7 +136,7 @@ internal sealed partial class Store
         }
 
         var result = new RunResult(notice, session, start, clock.Now, automatic, status, failure, planError,
-            log is not null && System.IO.File.Exists(log) ? log : null);
+            log is not null && System.IO.File.Exists(log) ? log : null, warning);
         pendingResults[id] = result;
         var saved = SaveRunResult(result);
         if (!disposed)
@@ -162,7 +162,7 @@ internal sealed partial class Store
 
     private bool SaveRunResult(RunResult result)
     {
-        var (notice, session, start, end, auto, status, failure, error, log) = result;
+        var (notice, session, start, end, auto, status, failure, error, log, warning) = result;
         var id = notice.Id;
         var automatic = auto is not null;
         Reminder? outcome = null;
@@ -182,13 +182,18 @@ internal sealed partial class Store
             stillScheduled = current.Status == ReminderStatus.Scheduled;
             var after = current;
             if (status is { } exit)
+            {
                 after = current.RanCommand(exit, start, end.WholeSecond(), beforeLaunch: notice);
+                // A failed run is one of its times too, once per time however often the user tries it again.
+                if (exit != 0 && stillScheduled && !(current.LastRunAt >= current.DueAt) && after.Repeating is { Left: { } left } series)
+                    after = after with { Repeating = left > 0 ? series with { Left = left - 1 } : null };
+            }
             else if (failure is null && stillScheduled)
                 after = current.Launched(session, end.WholeSecond(), automatic, beforeLaunch: notice);
             list[i] = outcome = after;
             marks = global::AgentReminders.Reminder.AgentMarks(Reminders, [after], clock.Now);
             if (status is not null || failure is null)
-                global::AgentReminders.Reminder.FollowSeries(list, end, Calendar, r => r.Id != id, completedCommand: status is null ? null : id);
+                global::AgentReminders.Reminder.FollowSeries(list, end, Calendar, r => r.Id != id);
         }, resync: false)) return false;
 
         pendingResults.Remove(id);
@@ -205,11 +210,12 @@ internal sealed partial class Store
                 : $"{notice.Title} failed before the reminder was edited. {failure}");
         if (failure is not null)
         {
-            if (stillScheduled) failures[id] = new(failure, error, automatic, log);
+            if (stillScheduled) failures[id] = new(Look.Join("\n", failure, warning)!, error, automatic, log);
             LaunchFailed?.Invoke();
         }
         else
         {
+            if (warning is not null) Panels.ShowNote(notice.Title, warning, "Command output");
             Count(automatic ? "autoRuns" : "launched");
             CountActed(automatic);
             if (stillScheduled) Panels.EndReminder(notice, automatic ? EndedBy.Rule : EndedBy.You, Why.Acted);
