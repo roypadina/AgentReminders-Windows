@@ -38,7 +38,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal DateTimeOffset? HandledAt { get; init; }
     internal ValueList<LateRule> LateRules { get; init; } = [];
     internal DateTimeOffset? LastRunAt { get; init; }
-    /// <summary>Set when the last run started early, was still running at this planned time and failed: it was that time's run.</summary>
+    /// <summary>Set when the last run started early, was still running at this planned time: it was that time's run.</summary>
     internal DateTimeOffset? LastRunFor { get; init; }
     internal long? ExitStatus { get; init; }
     internal bool? Push { get; init; }
@@ -293,7 +293,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal Reminder RanCommand(int status, DateTimeOffset startedAt, DateTimeOffset now, Reminder? beforeLaunch = null)
     {
         var r = status == 0 && Status == ReminderStatus.Scheduled ? Launched(null, now, beforeLaunch: beforeLaunch) : this;
-        return r with { LastRunAt = startedAt, ExitStatus = status, LastRunFor = status != 0 && startedAt < FireAt && now >= FireAt ? FireAt : null };
+        return r with { LastRunAt = startedAt, ExitStatus = status, LastRunFor = startedAt < FireAt && now >= FireAt ? FireAt : null };
     }
 
     internal static string? LogName(string id, DateTimeOffset at) =>
@@ -367,7 +367,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal bool NeedsRoll(DateTimeOffset now, TimeZoneInfo? calendar = null) =>
         Repeating is not null && State(now) == ReminderState.Due && Repeating.Next(DueAt, FireAt, calendar) <= now;
 
-    /// <summary>Move this occurrence. A missed one does not use up --times; one whose command ran and failed does.</summary>
+    /// <summary>Move this occurrence. A missed one does not use up --times; one whose command ran does: it failed, or the reminder was dismissed meanwhile and reopened.</summary>
     private Reminder Roll(DateTimeOffset now, TimeZoneInfo? calendar)
     {
         var latest = Repeating?.Latest(DueAt, now, calendar);

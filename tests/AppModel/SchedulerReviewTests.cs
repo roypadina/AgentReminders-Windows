@@ -452,6 +452,35 @@ public sealed class SchedulerReviewTests
     }
 
     [Fact]
+    public async Task ADismissedRunThatCrossedItsTimeStillCountsAfterReopen()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Minutely(1, clock.Now.Plus(10), folder, left: 1); // --times 2
+        var fakes = new ModelFakes();
+        var began = new TaskCompletionSource();
+        var release = new TaskCompletionSource<(int, bool)>();
+        var calls = 0;
+        fakes.OnCommand = (_, _, _) => { began.TrySetResult(); return ++calls == 1 ? release.Task : Task.FromResult((0, false)); };
+        using var store = fakes.Store(Seed(folder["reminders.json"], r), clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var run = store.Run(r.Id)!;
+        await began.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(store.Close([r.Id], ReminderStatus.Dismissed));
+        clock.Now = r.DueAt.Plus(5);
+        release.SetResult((0, false));
+        await run;
+        for (var minute = 1; minute < 5; minute++)
+        {
+            clock.Now = r.DueAt.Plus(60 * minute);
+            if (minute == 1) Assert.True(store.Reopen([r.Id]));
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
     public async Task TwoInterruptedSeriesAreNamedInOneNote()
     {
         using var folder = new TestFolder();
