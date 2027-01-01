@@ -91,8 +91,12 @@ public static class Text
 
     /// <summary>Swift's `Int("…")`: a sign and ASCII digits, nothing else.</summary>
     public static int? Int(string s) =>
+        Long(s) is >= int.MinValue and <= int.MaxValue and var n ? (int)n : null;
+
+    /// <summary>Swift's 64-bit Int. As with <see cref="Int"/>, only ASCII digits and an optional sign.</summary>
+    internal static long? Long(string s) =>
         s.Length > 0 && s.AsSpan(s[0] is '+' or '-' ? 1 : 0) is { Length: > 0 } digits && !digits.ContainsAnyExceptInRange('0', '9') &&
-        int.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) ? n : null;
+        long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n) ? n : null;
 
     /// <summary>Lines as Swift's `split(whereSeparator: \.isNewline)`: also at U+0085, U+2028, U+2029, vertical tab and form feed; no empty ones.</summary>
     public static string[] Lines(string s) => s.Split(['\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029'], StringSplitOptions.RemoveEmptyEntries);

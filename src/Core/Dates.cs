@@ -51,6 +51,50 @@ internal static partial class Dates
             .Plus((Part(3) - 1) * 86_400.0 + Part(4) * 3600 + Part(5) * 60 + Part(6) + fraction - offset);
     }
 
+    internal static DateTime Wall(DateTimeOffset instant, TimeZoneInfo zone) => TimeZoneInfo.ConvertTime(instant, zone).DateTime;
+
+    /// <summary>Calendar.date(from:) selects the first repeated time and moves a missing time by the gap.
+    /// Calendar.nextDate with .nextTime selects the start of the valid time after a gap.</summary>
+    internal static DateTimeOffset FromWall(DateTime wall, TimeZoneInfo zone, bool startOfGap = false, bool second = false)
+    {
+        if (zone.IsInvalidTime(wall))
+        {
+            var before = wall;
+            var after = wall;
+            do { before = before.AddMinutes(-1); } while (zone.IsInvalidTime(before));
+            do { after = after.AddMinutes(1); } while (zone.IsInvalidTime(after));
+            wall = startOfGap
+                ? new DateTime(after.Ticks - after.Ticks % TimeSpan.TicksPerMinute)
+                : wall + (zone.GetUtcOffset(after) - zone.GetUtcOffset(before));
+        }
+        var offset = zone.IsAmbiguousTime(wall)
+            ? (second ? zone.GetAmbiguousTimeOffsets(wall).Min() : zone.GetAmbiguousTimeOffsets(wall).Max())
+            : zone.GetUtcOffset(wall);
+        return new DateTimeOffset(wall, TimeSpan.Zero).Plus(-offset.TotalSeconds);
+    }
+
+    /// <summary>Calendar.date(byAdding: .day). Count wall days, preserving the time of day across offset changes.</summary>
+    internal static DateTimeOffset? AddDays(DateTimeOffset date, long days, TimeZoneInfo zone)
+    {
+        if (days == 0) return date;
+        var wall = Wall(date, zone);
+        var day = wall.Ticks / TimeSpan.TicksPerDay;
+        if (days < -day || days > DateTime.MaxValue.Ticks / TimeSpan.TicksPerDay - day) return null;
+        var target = wall.AddDays(days);
+        var second = days < 0 && zone.IsAmbiguousTime(target) && zone.GetUtcOffset(date) == zone.GetAmbiguousTimeOffsets(target).Min();
+        return FromWall(target, zone, second: second);
+    }
+
+    /// <summary>Calendar.dateComponents([.day], from:to:): the whole calendar days between two instants.</summary>
+    internal static int DaysBetween(DateTimeOffset from, DateTimeOffset to, TimeZoneInfo zone)
+    {
+        var days = (Wall(to, zone).Date - Wall(from, zone).Date).Days;
+        var end = AddDays(from, days, zone);
+        if (days > 0 && end > to) return days - 1;
+        if (days < 0 && end < to) return days + 1;
+        return days;
+    }
+
     [GeneratedRegex(@"\A([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})T([0-9]{1,2}):([0-9]{1,2}):([0-9]{1,2})(\.[0-9]+)?(?:[Zz]|([+-])([0-9]{2}):?([0-9]{2})?)", RegexOptions.CultureInvariant)]
     private static partial Regex IsoForm();
 }

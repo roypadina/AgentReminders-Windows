@@ -1,0 +1,142 @@
+namespace AgentReminders;
+
+/// <summary>reminders.json, shared by the app and CLI. Read and replace the whole file under reminders.lock.</summary>
+internal sealed class ReminderStore
+{
+    internal static string DefaultPath => Paths.Data(Paths.Environment, "AGENT_REMINDERS_STORE", "reminders.json");
+
+    private readonly Lock gate = new();
+    private readonly bool repair;
+    private readonly TimeSpan lockWait;
+    private ReminderFile last = new();
+    internal string? Path { get; }
+    internal string? Failure { get; private set; }
+    internal string? Busy { get; private set; }
+    internal bool Repaired { get; set; }
+
+    /// <summary>Null path is a memory store.</summary>
+    internal ReminderStore(string? path, bool repair = true, TimeSpan? lockWait = null)
+    {
+        Path = path is null ? null : System.IO.Path.GetFullPath(path);
+        this.repair = repair;
+        this.lockWait = lockWait ?? TimeSpan.FromSeconds(10);
+    }
+
+    private string? Folder => System.IO.Path.GetDirectoryName(Path);
+    internal string? RunsDirectory => Folder is { } folder ? System.IO.Path.Combine(folder, "runs") : null;
+
+    internal ReminderFile Load()
+    {
+        lock (gate)
+        {
+            Busy = null;
+            if (Path is null) return last with { };
+            using var held = TakeLock();
+            if (held is null) return last with { };
+            if (Read(Path) is { } file)
+            {
+                last = file;
+                return last with { };
+            }
+            return Busy is null ? new() : last with { };
+        }
+    }
+
+    /// <summary>A throwing callback saves nothing. On lock failure the callback is never called.
+    /// Check Failure and Busy before acting on the result.</summary>
+    internal T? Mutate<T>(Func<ReminderFile, T> body)
+    {
+        lock (gate)
+        {
+            Busy = null;
+            if (Path is null)
+            {
+                var copy = last with { };
+                var result = body(copy);
+                last = copy with { };
+                return result;
+            }
+
+            using var held = TakeLock();
+            if (held is null) return default;
+            if (Read(Path) is not { } loaded) return default;
+            last = loaded;
+            var file = loaded with { };
+            var value = body(file);
+            if (file != loaded && Write(file, Path)) last = file with { };
+            return value;
+        }
+    }
+
+    internal void Mutate(Action<ReminderFile> body) => Mutate(file => { body(file); return true; });
+
+    private IDisposable? TakeLock()
+    {
+        try { return Files.Lock(System.IO.Path.Combine(Folder!, "reminders.lock"), lockWait); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException)
+        {
+            Busy = $"reminders.lock could not be acquired ({e.Message}); nothing was changed";
+            return null;
+        }
+    }
+
+    private ReminderFile? Read(string path)
+    {
+        AppHome.Guard(path);
+        byte[]? data;
+        try { data = Files.Read(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            var problem = $"{path} could not be read ({e.Message}); nothing was changed";
+            // Access denied on the data file is permanent. Sharing violations can be retried.
+            if (e is UnauthorizedAccessException || !Files.IsBusy(e)) Failure ??= problem;
+            else Busy = problem;
+            return null;
+        }
+
+        if (data is null or { Length: 0 }) return new();
+        try { return Decode(data); }
+        catch (ReminderFile.TooNew newer)
+        {
+            Failure ??= FormattableString.Invariant($"{path} is from a newer version of Agent Reminders (file version {newer.Version}); update Agent Reminders. Nothing was changed");
+            return null;
+        }
+        catch (DecodeException)
+        {
+            if (!repair)
+            {
+                Failure ??= $"{path} is unreadable; nothing was changed (fix the file or move it aside)";
+                return null;
+            }
+
+            try
+            {
+                Files.Replace(path, System.IO.Path.Combine(Folder!, "reminders.broken.json"));
+                Repaired = true;
+                return new();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Failure ??= $"{path} is unreadable and could not be moved to reminders.broken.json ({e.Message}); nothing was changed";
+                return null;
+            }
+        }
+    }
+
+    private bool Write(ReminderFile file, string path)
+    {
+        try
+        {
+            Files.Write(path, Encode(file));
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Busy = $"could not save {path}: {e.Message}; nothing was changed";
+            return false;
+        }
+    }
+
+    internal static byte[] Encode(ReminderFile file) => Json.Bytes(file.ToJson(), JsonStyle.Pretties);
+    internal static ReminderFile Decode(ReadOnlySpan<byte> data) => ReminderFile.FromJson(Json.Parse(data));
+}
