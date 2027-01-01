@@ -1,0 +1,257 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using AgentReminders.App;
+using PadinaDesign;
+
+namespace AgentReminders.Tests;
+
+public sealed class PopupTests
+{
+    [Fact]
+    public async Task SingleCapsuleOpensOnHoverAndClickAndDefersARestyle()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.GroupStore(new Clock(), count: 1);
+            AlertItem? target = null;
+            ActionButton? menu = null;
+            var panel = Bind(store, openMenu: (item, button, _) => (target, menu) = (item, button));
+            Assert.False(panel.View.Expanded);
+            Assert.DoesNotContain(Buttons(panel), b => Name(b) == "Snooze");
+
+            store.Panels.Hold(true, false, false);
+            Draw(panel, store, held: true);
+            Assert.True(panel.View.Expanded);
+            var snooze = Button(panel, "Snooze");
+            var options = Button(panel, "Snooze Options");
+            Assert.Same(snooze.Parent, options.Parent);
+            Click(options);
+            Assert.Equal(panel.View.Item?.ID, target?.ID);
+            Assert.Contains(menu?.Menu ?? [], entry => entry is { Title: "Custom…", Kind: ActionKind.Edit, Enabled: true });
+            Assert.Equal(Remind.Snooze, (menu?.Menu ?? []).Where(entry => entry.Option is not null).Select(entry => entry.Option!.Value));
+
+            store.SetPopupStyle(PopupCase.Due, PopupStyle.Hairline);
+            store.Panels.Sync();
+            Draw(panel, store, held: true);
+            Assert.Equal(PopupStyle.Capsule, panel.View.Style);
+            Assert.Same(snooze, Button(panel, "Snooze"));
+
+            store.Panels.Hold(false, false, false);
+            Draw(panel, store);
+            Assert.Equal(PopupStyle.Hairline, panel.View.Style);
+
+            store.SetPopupStyle(PopupCase.Due, PopupStyle.Capsule);
+            store.Panels.Sync();
+            Draw(panel, store);
+            Click(Button(panel, panel.View.Content!.Headline!));
+            Assert.True(panel.View.Expanded);
+            store.Panels.Hold(false, false, false);
+            Draw(panel, store);
+            Assert.True(panel.View.Expanded);
+        });
+    }
+
+    [Fact]
+    public async Task GroupRowsOpenOnClickAndDismissAllIncludesOverflow()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.GroupStore(new Clock());
+            var panel = Bind(store);
+            var first = panel.View.Rows[0];
+            var second = panel.View.Rows[1];
+            Assert.Equal(7, panel.View.Rows.Count);
+            Assert.Contains("+2 more", Words(panel));
+            Assert.Contains("Agent Reminders", Words(panel));
+            Assert.NotNull(Button(panel, "Open Agent Reminders"));
+
+            store.Panels.Hold(true, false, false);
+            Draw(panel, store, held: true);
+            Assert.False(panel.View.Rows[0].Expanded);
+            Click(Button(panel, first.Content.Title));
+            Assert.True(panel.View.Rows[0].Expanded);
+            Click(Button(panel, second.Content.Title));
+            Assert.False(panel.View.Rows[0].Expanded);
+            Assert.True(panel.View.Rows[1].Expanded);
+            Assert.True(Assert.Single(panel.View.Rows, r => r.Urgent).Expanded);
+
+            Click(Button(panel, "Dismiss All"));
+            Assert.Null(panel.View.Item);
+            Assert.All(store.Reminders, r => Assert.Equal(ReminderStatus.Dismissed, r.Status));
+        });
+    }
+
+    [Fact]
+    public async Task ClosingARowLeavesTheNextButtonInPlaceUntilThePointerLeaves()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.GroupStore(new Clock(), count: 3);
+            var held = true;
+            store.Panels.Hold(true, false, false);
+            var panel = Bind(store, () => held);
+            var second = panel.View.Rows[1];
+            var button = Button(panel, second.Content.Title);
+            var before = button.TranslatePoint(new Point(), panel);
+            var first = panel.View.Rows[0];
+            var slot = LiveFocus.Descendants(panel).OfType<Border>().Single(b => Equals(b.Tag, first.Item.ID));
+            Click(Button(slot, "Dismiss Reminder"));
+
+            Assert.Equal(Visibility.Hidden, slot.Visibility);
+            Assert.Same(button, Button(panel, second.Content.Title));
+            Assert.Equal(before, button.TranslatePoint(new Point(), panel));
+
+            held = false;
+            store.Panels.Hold(false, false, false);
+            Draw(panel, store);
+            var after = Button(panel, second.Content.Title).TranslatePoint(new Point(), panel);
+            Assert.True(after.Y < before.Y);
+        });
+    }
+
+    [Fact]
+    public async Task AgentMarkTurnsTheOpenReminderAndWaitsUnderThePointer()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            var clock = new Clock();
+            using var store = Fixtures.GroupStore(clock, count: 1);
+            store.Panels.Hold(true, false, false);
+            var panel = Bind(store, () => true);
+            var reminder = panel.View.Item!.Reminder!;
+            var id = panel.View.Item.ID;
+            Assert.True(panel.View.Expanded);
+
+            store.Change(null, list => list[0] = reminder.MarkedSeen("sample-agent", "Reading the report", clock.Now));
+            store.Panels.ShowMark(store.Reminder(reminder.Id)!, Reminder.AgentMark.Seen);
+            store.Panels.Sync();
+            Draw(panel, store, held: true);
+            Assert.Equal(id, panel.View.Item?.ID);
+            Assert.Equal(NoticeKind.Mark, panel.View.Item?.Kind);
+            Assert.Contains("Reading the report", Words(panel));
+            Assert.DoesNotContain(Buttons(panel), b => Name(b) == "Snooze");
+
+            store.Panels.Shown([id]);
+            clock.Now = clock.Now.Plus(PopupPrefs.MarkSeconds);
+            store.Panels.Hold(true, false, false);
+            Assert.Equal(id, store.Panels.View.Item?.ID);
+            store.Panels.Hold(false, false, false);
+            Draw(panel, store);
+            Assert.Null(panel.View.Item);
+        });
+    }
+
+    [Fact]
+    public async Task HebrewTitlesHaveTwoClosedLinesAndTheWholeTitleWhenOpen()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.GroupStore(new Clock(), count: 2);
+            store.Change(null, list => list[0] = list[0] with { Title = PopupPictures.HebrewTitle });
+            var panel = Bind(store, width: 300);
+            var title = LiveFocus.Descendants(panel).OfType<TextBlock>().Single(t => t.Text == PopupPictures.HebrewTitle);
+            Assert.Equal(FlowDirection.RightToLeft, title.FlowDirection);
+            Assert.Equal(TextWrapping.Wrap, title.TextWrapping);
+            Assert.InRange(title.DesiredSize.Height, title.FontSize * 2, title.MaxHeight + 1);
+            var closed = title.ActualHeight;
+
+            Click(Button(panel, title.Text));
+            var open = LiveFocus.Descendants(panel).OfType<TextBlock>().Single(t => t.Text == title.Text);
+            Assert.Equal(double.PositiveInfinity, open.MaxHeight);
+            Assert.True(open.ActualHeight > closed);
+        });
+    }
+
+    [Fact]
+    public async Task PreviewWindowRejectsActivationAndItsButtonClosesInTheModel()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(async () =>
+        {
+            var popups = new Popups();
+            using var store = new Store(new ReminderStore(null), Store.Mode.Fixture, foreign: false,
+                notifications: popups, clock: new Clock());
+            var room = PDScreen.MadeUp;
+            var still = PDLook.Still;
+            PDScreen.MadeUp = new Rect(-32000, -32000, 340, 260);
+            PDLook.Still = true;
+            try
+            {
+                popups.Attach(store);
+                store.Panels.ShowPreview(PopupCase.Returned);
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var window = Assert.Single(Application.Current.Windows.OfType<Window>(),
+                    w => LiveFocus.Descendants(w).OfType<AlertPanel>().Any());
+                Assert.False(window.ShowActivated);
+                Assert.False(window.IsActive);
+                Assert.Empty(PDScreen.Unreachable(window));
+                var handle = new WindowInteropHelper(window).Handle;
+                Assert.Equal((nint)3, SendMessageW(handle, 0x21, handle, 0x02010001)); // MA_NOACTIVATE: deliver the click.
+                Click(Button(window, "Close Preview"));
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Assert.True(store.Panels.IsEmpty);
+                Assert.False(window.IsVisible);
+            }
+            finally
+            {
+                popups.CloseAll();
+                PDScreen.MadeUp = room;
+                PDLook.Still = still;
+            }
+        });
+    }
+
+    [Fact]
+    public void TopRightUsesThePointerMonitorsPhysicalWorkAreaAt150Percent()
+    {
+        Assert.Equal((-648, 78), PopupPlacement.TopRight(-1920, 60, 0, 630, 1.5));
+        Assert.Equal((2050, 18), PopupPlacement.TopRight(2050, 0, 2200, 630, 1.5));
+    }
+
+    private static AlertPanel Bind(Store store, Func<bool>? held = null, double width = 420,
+        Action<AlertItem, ActionButton, FrameworkElement>? openMenu = null)
+    {
+        AlertPanel panel = null!;
+        void Refresh() => Draw(panel, store, held?.Invoke() == true, width);
+        panel = new AlertPanel(async (item, button) =>
+        {
+            await store.Panels.Invoke(item, button);
+            store.Panels.Sync();
+            Refresh();
+        }, id => { store.Panels.ToggleRow(id); Refresh(); }, _ => { store.Panels.Pin(); Refresh(); }, openMenu ?? ((_, _, _) => { }));
+        store.Panels.Sync();
+        Refresh();
+        return panel;
+    }
+
+    private static void Draw(AlertPanel panel, Store store, bool held = false, double width = 420)
+    {
+        panel.Fit(new Size(width, 540));
+        panel.Show(store.Panels.View, held);
+        panel.Measure(new Size(width, 540));
+        panel.Arrange(new Rect(new Point(), panel.DesiredSize));
+        panel.UpdateLayout();
+    }
+
+    private static IEnumerable<string> Words(DependencyObject root) =>
+        LiveFocus.Descendants(root).OfType<TextBlock>().Select(t => t.Text);
+
+    private static IEnumerable<PDButton> Buttons(DependencyObject root) =>
+        LiveFocus.Descendants(root).OfType<PDButton>();
+    private static string Name(PDButton button) => AutomationProperties.GetName(button);
+    private static PDButton Button(DependencyObject root, string name) => Assert.Single(Buttons(root), b => Name(b) == name);
+    private static void Click(PDButton button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessageW(nint window, uint message, nint wparam, nint lparam);
+}

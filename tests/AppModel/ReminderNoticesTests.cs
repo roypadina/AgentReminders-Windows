@@ -61,6 +61,7 @@ public sealed class ReminderNoticesTests
         Assert.Equal(NoticeKind.Mark, mark.Kind);
         Assert.Equal(opened.ID, mark.ID);
         Assert.Equal("Agent on it", store.Panels.View.Content?.State);
+        store.Panels.Shown([mark.ID]);
         store.Panels.Hold(true, false, false);
         clock.Now = clock.Now.Plus(5);
         store.Tick();
@@ -68,5 +69,85 @@ public sealed class ReminderNoticesTests
         store.Panels.Hold(false, false, false);
         Assert.True(store.Panels.IsEmpty);
         Assert.Equal((mark.ID, EndedBy.App, Why.TimedOut), fakes.Ends[^1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADelayedMarkGetsFiveSecondsFromItsFirstVisibleDelivery(bool grouped)
+    {
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        using var store = WithWaitingMark(fakes, clock, grouped);
+        var mark = MarkIn(store.Panels.View);
+        var start = clock.Now;
+
+        clock.Now = start.Plus(10);
+        store.Tick();
+        Assert.Equal(mark, MarkIn(store.Panels.View));
+        // The window can become visible between store ticks.
+        clock.Now = start.Plus(20);
+        Assert.DoesNotContain("Agent on it: First", fakes.Announcements);
+        var view = store.Panels.View;
+        Guid[] visible = [view.Item!.ID, .. view.Rows.Select(row => row.Item.ID)];
+        store.Panels.Shown(visible);
+        Assert.Equal(start.Plus(20 + PopupPrefs.MarkSeconds), fakes.NextAt);
+        Assert.Contains("Agent on it: First", fakes.Announcements);
+
+        clock.Now = start.Plus(20 + PopupPrefs.MarkSeconds - 1);
+        store.Tick();
+        store.Panels.Shown(visible); // Redraw and re-show must not start the clock again.
+        Assert.Equal(mark.ID, MarkIn(store.Panels.View).ID);
+        Assert.Equal(start.Plus(20 + PopupPrefs.MarkSeconds), fakes.NextAt);
+        Assert.Single(fakes.Announcements, s => s == "Agent on it: First");
+
+        clock.Now = start.Plus(20 + PopupPrefs.MarkSeconds);
+        Assert.NotNull(fakes.NextFire);
+        fakes.NextFire();
+        Assert.Contains((mark.ID, EndedBy.App, Why.TimedOut), fakes.Ends);
+        Assert.Equal(grouped ? NoticeKind.Reminder : (NoticeKind?)null, store.Panels.View.Item?.Kind);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUndeliveredMarkExpiresAtItsFreshnessDeadline(bool visibilityWinsTheDispatcherTurn)
+    {
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        var markedAt = clock.Now.Plus(-20);
+        using var store = WithWaitingMark(fakes, clock, grouped: false, markedAt: markedAt);
+        var mark = MarkIn(store.Panels.View);
+        var deadline = markedAt.Plus(Reminder.AgentMarkFreshSeconds);
+        Assert.Equal(deadline, fakes.NextAt);
+
+        clock.Now = deadline.Plus(-1);
+        store.Tick();
+        Assert.Equal(mark.ID, store.Panels.View.Item?.ID);
+        Assert.Equal(deadline, fakes.NextAt);
+
+        clock.Now = deadline;
+        Assert.NotNull(fakes.NextFire);
+        if (visibilityWinsTheDispatcherTurn) store.Panels.Shown([mark.ID]);
+        else fakes.NextFire();
+        Assert.True(store.Panels.IsEmpty);
+        Assert.Equal((mark.ID, EndedBy.App, Why.TimedOut), fakes.Ends[^1]);
+        Assert.DoesNotContain("Agent on it: First", fakes.Announcements);
+    }
+
+    private static AlertItem MarkIn(PopupView view) => view.Item is { Kind: NoticeKind.Mark } item
+        ? item : Assert.Single(view.Rows, row => row.Item.Kind == NoticeKind.Mark).Item;
+
+    private static Store WithWaitingMark(ModelFakes fakes, Clock clock, bool grouped, DateTimeOffset? markedAt = null)
+    {
+        var file = new ReminderStore(null);
+        var first = new Reminder("aaaa0001", "First", markedAt ?? clock.Now, clock.Now, "user");
+        file.Mutate(data => data.Reminders = grouped ? [first, first with { Id = "aaaa0002", Title = "Second" }] : [first]);
+        var store = fakes.Store(file, clock);
+        store.Start();
+        file.Mutate(data => data.Reminders = [data.Reminders[0].MarkedSeen("sample-agent", "Reading it", markedAt ?? clock.Now),
+            .. data.Reminders.Skip(1)]);
+        store.Tick();
+        return store;
     }
 }

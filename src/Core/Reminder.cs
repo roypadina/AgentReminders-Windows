@@ -415,9 +415,10 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal Reminder ClearAgentMarks() => this with { AutomaticRunAt = null, SeenAt = null, AgentDoneAt = null, AgentBy = null, AgentNote = null };
 
     internal enum AgentMark { Seen, Done, Dismissed }
+    internal const double AgentMarkFreshSeconds = 120;
 
     /// <summary>Fresh marks from a change by the CLI, in file order.</summary>
-    internal static ValueList<(string Id, AgentMark Mark)> AgentMarks(IEnumerable<Reminder> from, IEnumerable<Reminder> to, DateTimeOffset now, double fresh = 120)
+    internal static ValueList<(string Id, AgentMark Mark)> AgentMarks(IEnumerable<Reminder> from, IEnumerable<Reminder> to, DateTimeOffset now, double fresh = AgentMarkFreshSeconds)
     {
         var before = ByID(from);
         bool Recent(DateTimeOffset? at) => at is { } value && now.Since(value) <= fresh;
