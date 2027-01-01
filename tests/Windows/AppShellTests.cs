@@ -102,8 +102,7 @@ public sealed class AppShellTests
         await WpfHost.Run(() =>
         {
             using var store = Fixtures.SampleStore(new Clock());
-            MenuEntry? invoked = null;
-            var panel = new StatusPanel(store, entry => invoked = entry, () => []);
+            var panel = new StatusPanel(store, _ => { }, () => []);
             var size = new Size(StatusPanel.PanelWidth, StatusPanel.PanelHeight);
             panel.Measure(size);
             panel.Arrange(new Rect(size));
@@ -122,8 +121,7 @@ public sealed class AppShellTests
             Assert.IsAssignableFrom<IInvokeProvider>(UIElementAutomationPeer.CreatePeerForElement(row)?.GetPattern(PatternInterface.Invoke));
             rows.Select("2b3c4d5e");
             Assert.True(rows.Press(Key.Enter));
-            Assert.Equal(ActionKind.Details, invoked?.Kind);
-            Assert.Equal("2b3c4d5e", invoked?.ReminderID);
+            Assert.Equal("2b3c4d5e", store.Revealed);
         });
     }
 

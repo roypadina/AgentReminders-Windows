@@ -12,7 +12,7 @@ internal enum ButtonDisplay { Title, Icon, TitleAndIcon }
 
 internal sealed record ActionButton(string Label, ActionKind Kind, bool Enabled = true, bool Busy = false,
     string? Short = null, bool Prominent = false, string? Tip = null, ValueList<MenuEntry>? Menu = null,
-    string? Symbol = null, ButtonDisplay Display = ButtonDisplay.Title);
+    string? Symbol = null, ButtonDisplay Display = ButtonDisplay.Title, ValueList<AlertItem>? Members = null);
 internal sealed record Pill(string Label, Tone Tone, string? Short = null, string? Symbol = null);
 internal sealed record CardContent(string State, string Title, Tone Tone, string Symbol, string? Place = null,
     string? When = null, string? Subtitle = null, string? Quote = null, string? Headline = null,
@@ -23,6 +23,15 @@ internal sealed record CardContent(string State, string Title, Tone Tone, string
 
 internal static class NotificationContent
 {
+    // Compare both the saved and effective actions: a late rule can change what a click runs.
+    internal static bool Matches(Reminder shown, Reminder? current, ActionKind kind) =>
+        current is not null && shown.Id == current.Id && shown.DueAt == current.DueAt && shown.FireAt == current.FireAt &&
+        shown.Status == current.Status && (kind is not (ActionKind.Run or ActionKind.StartNewSession or ActionKind.Done or ActionKind.Dismiss)
+            || shown.Title == current.Title && ActionOf(shown) == ActionOf(current) && ActionOf(shown.Effective) == ActionOf(current.Effective));
+
+    private static (ReminderAction, string, string, string?, string?, AgentKind, string?, bool) ActionOf(Reminder r) =>
+        (r.Action, r.Prompt, r.Command, r.Cwd, r.SessionID, r.Agent, r.ConfigDir, r.CloseWhenDone);
+
     internal static CardContent Card(Store store, AlertItem item, PopupStyle style, bool row = false)
     {
         var hairline = !row && style == PopupStyle.Hairline;
@@ -50,18 +59,22 @@ internal static class NotificationContent
             due == 0 ? Tone.News : Tone.Turn, "bell.badge", Primary: new("Open Agent Reminders", ActionKind.OpenMain, Prominent: true,
                 Tip: "Open the window with every reminder", Symbol: "macwindow", Display: ButtonDisplay.TitleAndIcon),
             Close: new("Dismiss All", ActionKind.DismissAll, rows.All(r => r.Content.Close?.Enabled != false),
-                Tip: "Dismiss every reminder here: they will not happen. Reopen them from Dismissed."));
+                Tip: "Dismiss every reminder here: they will not happen. Reopen them from Dismissed.",
+                Members: rows.Select(row => row.Item).ToValueList()));
     }
 
     private static CardContent Due(Store store, Reminder r, bool oneLine, bool hairline)
     {
         var failure = store.Failures.GetValueOrDefault(r.Id);
+        var pending = store.PendingResultMessage(r.Id);
         var busy = store.Launching.Contains(r.Id);
         var allowed = !store.ChangesOff;
         var run = r.Effective;
         var late = store.LateNote(r);
         var (word, symbol, tone) = State(PopupStyles.Of(r, store.Now), r.SnoozedUntil is not null);
-        if (failure is not null)
+        if (pending is not null)
+            (word, symbol, tone) = ("Saving result", "hourglass", Tone.Waiting);
+        else if (failure is not null)
             (word, symbol, tone) = failure.Automatic ? ("Automatic run failed", "bolt.trianglebadge.exclamationmark", Tone.Fix)
                 : (Look.Failed(run).Label, "exclamationmark.triangle", Tone.Fix);
         else if (late is not null)
@@ -91,7 +104,7 @@ internal static class NotificationContent
             Tip: Store.CopyForAgentTip, Symbol: copied ? "checkmark" : "doc.on.doc", Display: ButtonDisplay.Icon));
         return new(word, r.Title, tone, symbol, oneLine ? Look.Summary(run, store.Home) : Look.Runs(run, store.Home),
             Look.DueLine(r, store.Now), oneLine ? null : Look.Line(r.SessionName, plain && r.SessionName is not null ? Look.BaseName(Look.OriginFolder(r, store.Home)) : null),
-            Look.Join("\n", failure?.Message ?? late, plain ? run.Notes : null), Primary: primary, Actions: actions.ToValueList(),
+            Look.Join("\n", pending ?? failure?.Message ?? late, plain ? run.Notes : null), Primary: primary, Actions: actions.ToValueList(),
             Close: new("Dismiss Reminder", ActionKind.Dismiss, allowed && !busy, Tip: "Dismiss Reminder: it will not happen",
                 Symbol: "xmark", Display: ButtonDisplay.Icon), KindSymbol: Look.Symbol(run));
     }
@@ -103,7 +116,7 @@ internal static class NotificationContent
         var busy = store.Launching.Contains(r.Id) || store.RunningAutomatically(r.Id);
         var failed = store.Failures.ContainsKey(r.Id);
         var again = command ? "Run Again" : "Try Again";
-        var starting = command ? "Running…" : "Starting…";
+        var starting = store.ResultPending(r.Id) ? "Saving result…" : command ? "Running…" : "Starting…";
         var shortLabel = busy ? starting : failed ? again : Look.Primary(run, shortTitle: true);
         return new(shortTitle ? shortLabel : busy ? starting : failed ? again : Look.Primary(run), ActionKind.Run,
             !store.ChangesOff && !busy, busy, shortLabel, prominent, $"{Look.Primary(run)}: {Look.Context(run, store.Home)}");

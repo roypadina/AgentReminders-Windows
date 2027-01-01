@@ -27,9 +27,11 @@ public sealed class ReminderNoticesTests
         using var store = fakes.Store(file, clock);
         store.Start();
         var firstNotice = store.Panels.View.Item!.ID;
+        store.Panels.Shown([firstNotice]);
         Assert.Equal(1, fakes.Sounds);
         clock.Now = now.Plus(3);
         store.Tick();
+        store.Panels.Shown(store.Panels.View.Rows.Select(row => row.Item.ID));
         Assert.Equal(1, fakes.Sounds);
         store.Pause(now.Plus(6));
         clock.Now = now.Plus(7);
@@ -39,8 +41,66 @@ public sealed class ReminderNoticesTests
         Assert.Contains((firstNotice, EndedBy.Phone, Why.Snoozed), fakes.Ends);
         clock.Now = now.Plus(70);
         store.Tick();
+        store.Panels.Shown([firstNotice]);
         Assert.Equal(2, fakes.Sounds);
         Assert.Contains(store.Panels.View.Rows, row => row.Item.ID == firstNotice);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AWaitingSoundBelongsToItsOwnOccurrence(bool dismissBeforeDelivery)
+    {
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        var first = new Reminder("aaaa0001", "First", clock.Now, clock.Now, "user");
+        var second = first with { Id = "aaaa0002", Title = "Second", DueAt = clock.Now.Plus(6) };
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = [first, second]);
+        using var store = fakes.Store(file, clock);
+        store.Start();
+        var firstId = store.Panels.View.Item!.ID;
+        store.Panels.Shown([firstId]);
+        store.Panels.Hold(true, false, false);
+        clock.Now = second.DueAt;
+        store.Tick();
+
+        Assert.Equal(firstId, store.Panels.View.Item?.ID);
+        store.Panels.Shown([firstId]);
+        Assert.Equal(1, fakes.Sounds);
+        Assert.DoesNotContain("Reminder due: Second", fakes.Announcements);
+        if (dismissBeforeDelivery) Assert.True(store.Close([second.Id], ReminderStatus.Dismissed));
+        store.Panels.Hold(false, false, false);
+        var view = store.Panels.View;
+        store.Panels.Shown([view.Item!.ID, .. view.Rows.Select(row => row.Item.ID)]);
+        Assert.Equal(dismissBeforeDelivery ? 1 : 2, fakes.Sounds);
+    }
+
+    [Fact]
+    public void AMarkOutsideTheDeliveredRowsKeepsItsFreshnessDeadline()
+    {
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        var first = new Reminder("aaaa0001", "First", clock.Now, clock.Now, "user");
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = Enumerable.Range(1, 6)
+            .Select(i => first with { Id = $"aaaa000{i}" }).ToValueList());
+        using var store = fakes.Store(file, clock);
+        store.Start();
+        file.Mutate(data => data.Reminders = [.. data.Reminders.Take(5),
+            data.Reminders[5].MarkedSeen("made-up-agent", "Reading it", clock.Now)]);
+        store.Tick();
+
+        var mark = MarkIn(store.Panels.View);
+        var drawn = store.Panels.View.Rows.Take(5).Select(row => row.Item.ID).ToArray();
+        Assert.DoesNotContain(mark.ID, drawn);
+        store.Panels.Shown(drawn);
+        clock.Now = clock.Now.Plus(PopupPrefs.MarkSeconds);
+        store.Tick();
+        Assert.Equal(mark.ID, MarkIn(store.Panels.View).ID);
+        Assert.DoesNotContain("Agent on it: First", fakes.Announcements);
+        store.Panels.Shown([mark.ID]);
+        Assert.Equal(clock.Now.Plus(PopupPrefs.MarkSeconds), fakes.NextAt);
     }
 
     [Fact]

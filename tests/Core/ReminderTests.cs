@@ -9,6 +9,18 @@ public sealed class ReminderTests
     private static readonly DateTimeOffset Due = T0.Plus(3600);
 
     [Fact]
+    public void ASessionAfterAFailedCommandCanBeMarked()
+    {
+        var command = new Reminder("abcd0001", "Test", Due, T0, "user")
+            { Action = ReminderAction.Command, Command = "test" };
+        var failed = command.RanCommand(9, Due, Due);
+        var session = (failed with { Action = ReminderAction.New, Prompt = "test" }).Launched(null, Due.Plus(1));
+        Assert.Null(session.ExitStatus);
+        Assert.True(session.WasLaunched);
+        Assert.Equal(Reminder.Phase.Seen, session.MarkedSeen("test-agent", null, Due.Plus(2)).AgentPhase);
+    }
+
+    [Fact]
     public void StateAtTheBoundaries()
     {
         var r = Sample(due: Due);

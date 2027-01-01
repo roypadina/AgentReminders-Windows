@@ -14,7 +14,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     private const string DidShowWelcome = "didShowWelcome";
     private readonly List<string> early = [];
     private Store? store;
-    private IPopups? popups;
+    private Popups? popups;
     private IMainWindows? windows;
     private StatusItem? tray;
     private KitParts? kit;
@@ -55,10 +55,11 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
             popups.Attach(store);
             windows = new MainWindows(store, this);
             kit = new(app, this, store, isOwnCopy);
-            tray = new(store, this, kit);
+            tray = new(store, this, kit, popups);
             signIn = isOwnCopy ? CleanUp.SignIn() : null;
 
             SystemEvents.PowerModeChanged += OnPower;
+            SystemEvents.TimeChanged += OnTimeChanged;
             SystemEvents.SessionSwitch += OnSession;
             watchingPower = true;
             app.SessionEnding += (_, _) => Stop();
@@ -139,6 +140,8 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         if (e.Mode == PowerModes.Resume) store?.Wake();
     });
 
+    private void OnTimeChanged(object? sender, EventArgs e) => Post(() => store?.Wake());
+
     private void OnSession(object sender, SessionSwitchEventArgs e) => Post(() =>
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
@@ -175,6 +178,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         if (watchingPower)
         {
             SystemEvents.PowerModeChanged -= OnPower;
+            SystemEvents.TimeChanged -= OnTimeChanged;
             SystemEvents.SessionSwitch -= OnSession;
         }
         // The model writes each change under its file lock. Dispose releases the watch and the timers.
@@ -310,7 +314,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         }
 
         public void End(Guid id, EndedBy who, Why why) => view.End(id, who, why);
-        public void Sound() => view.Sound();  // played when the pop-up is really there
+        public void Sound() => view.Sound();
         public void Announce(string text) => view.Announce(text);
     }
 }

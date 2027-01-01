@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AgentReminders;
 
-/// <summary>A hidden command in a job from its first instruction. On a normal exit its background processes may keep running.</summary>
+/// <summary>A hidden command in a job from its first instruction. Closing the host while it runs ends the whole job.</summary>
 internal sealed class ProcessTree : IDisposable
 {
     private readonly StartedProgram? program;
@@ -86,6 +86,12 @@ internal sealed class ProcessTree : IDisposable
             try { unix.Kill(); } catch (InvalidOperationException) { }
     }
 
+    /// <summary>The command itself has ended: what it opened stays, also when the app quits.</summary>
+    internal void CommandFinished()
+    {
+        if (job is not null) StartedProgram.LetGo(job);
+    }
+
     public void Dispose()
     {
         pipe?.Dispose();
@@ -161,15 +167,21 @@ internal sealed class StartedProgram : IDisposable
         process?.Dispose();
     }
 
-    /// <summary>Closing the job handle on normal exit leaves background programs running.</summary>
+    /// <summary>The host owns the only job handle. Windows closes it even when the host crashes.</summary>
     internal static SafeWaitHandle NewJob()
     {
         var job = CreateJobObject(0, 0);
-        if (!job.IsInvalid) return job;
+        var limits = new JobLimits { LimitFlags = 0x2000 }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (!job.IsInvalid && SetJobLimits(job, limits)) return job;
         var error = new Win32Exception();
         job.Dispose();
         throw error;
     }
+
+    private static unsafe bool SetJobLimits(SafeWaitHandle job, JobLimits limits) =>
+        SetInformationJobObject(job, 9, &limits, (uint)sizeof(JobLimits)); // JobObjectExtendedLimitInformation
+
+    internal static void LetGo(SafeWaitHandle job) => SetJobLimits(job, default);
 
     internal static void EndJob(SafeWaitHandle job) => _ = TerminateJobObject(job, 137);
 
@@ -263,6 +275,23 @@ internal sealed class StartedProgram : IDisposable
 
     [DllImport("kernel32")]
     private static extern unsafe void DeleteProcThreadAttributeList(byte* list);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobLimits
+    {
+        internal long PerProcessUserTime, PerJobUserTime;
+        internal uint LimitFlags;
+        internal nuint MinimumWorkingSet, MaximumWorkingSet;
+        internal uint ActiveProcessLimit;
+        internal nuint Affinity;
+        internal uint PriorityClass, SchedulingClass;
+        internal ulong ReadOperations, WriteOperations, OtherOperations, ReadBytes, WriteBytes, OtherBytes;
+        internal nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemory, PeakJobMemory;
+    }
+
+    [DllImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern unsafe bool SetInformationJobObject(SafeWaitHandle job, int infoClass, JobLimits* limits, uint size);
 
     [DllImport("kernel32", EntryPoint = "CreateJobObjectW", SetLastError = true)]
     private static extern SafeWaitHandle CreateJobObject(nint security, nint name);

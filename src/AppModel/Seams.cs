@@ -16,7 +16,8 @@ internal interface IWindows
     Task<bool> Copy(string text);
 }
 
-internal sealed record LaunchRequest(LaunchSettings Settings, bool Automatic, string? Unavailable, string? NewSessionID);
+internal sealed record LaunchRequest(LaunchSettings Settings, bool Automatic, string? Unavailable, string? NewSessionID,
+    string? RunID = null, Action? Confirm = null);
 
 /// <summary>Starts a reminder's session. Core's `ILauncher` opens the terminal for a finished plan; <see cref="AppLauncher"/> joins the two.</summary>
 internal interface IAppLauncher

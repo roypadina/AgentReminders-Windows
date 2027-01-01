@@ -116,12 +116,12 @@ internal static partial class CLI
 
     internal static (string Output, string Error, int Status) Run(
         IReadOnlyList<string> args, ReminderStore store, IReadOnlyDictionary<string, string> env, DateTimeOffset now,
-        Func<bool>? appRunning = null, Func<Launcher, bool>? installed = null, Func<LaunchSettings>? settings = null,
+        Func<bool>? appRunning = null, Func<Launcher, bool>? installed = null, Func<LaunchSettings?>? settings = null,
         string version = "", Func<byte[]>? stdin = null, ICliLaunch? launch = null,
         string? currentDirectory = null, TimeZoneInfo? calendar = null, CultureInfo? culture = null)
     {
         var context = new Context(store, env, now, appRunning ?? (() => false), installed ?? (_ => true),
-            settings ?? (() => new()), version, stdin ?? (() => []), launch, currentDirectory ?? Environment.CurrentDirectory,
+            settings ?? (() => new LaunchSettings()), version, stdin ?? (() => []), launch, currentDirectory ?? Environment.CurrentDirectory,
             calendar ?? TimeZoneInfo.Local, culture ?? CultureInfo.CurrentCulture);
         (string Output, string Error, int Status) result;
         try { result = (context.Dispatch(args), "", 0); }
@@ -185,9 +185,15 @@ internal static partial class CLI
     private static readonly string[] AddFlags = ["resume-self", "new-session", "close-when-done", "auto", "json"];
 
     private sealed partial class Context(ReminderStore store, IReadOnlyDictionary<string, string> env, DateTimeOffset now,
-        Func<bool> appRunning, Func<Launcher, bool> installed, Func<LaunchSettings> settings, string version,
+        Func<bool> appRunning, Func<Launcher, bool> installed, Func<LaunchSettings?> settings, string version,
         Func<byte[]> stdin, ICliLaunch? launch, string currentDirectory, TimeZoneInfo calendar, CultureInfo culture)
     {
+        private readonly Lazy<LaunchSettings?> settingsSnapshot = new(settings);
+        private bool mutating;
+        private LaunchSettings? mutationSettings;
+        private LaunchSettings ReadOnlySettings => settingsSnapshot.Value ?? new();
+        private LaunchSettings? ReportSettings => mutating ? mutationSettings : ReadOnlySettings;
+
         private string Home => Paths.Home(env);
         private string Here
         {
@@ -304,8 +310,8 @@ internal static partial class CLI
             if (r.Repeating is { } series)
                 lines.Add($"repeats: {series.Title}" + (series.Until is { } end ? $", until {Label(end)}" : "")
                     + (series.Left is { } left ? $", {left} more after this one" : ""));
-            if (r.Auto) lines.Add($"automatic: yes, it runs by itself when due (automatic runs are {(settings().AllowAutomaticRuns ? "on" : "off")} in the app)");
-            lines.Add($"phone: {(r.Push == true ? "on" : "off")} ({(settings().Pushes(r) ? "sent to the phone" : "not sent")})");
+            if (r.Auto) lines.Add($"automatic: yes, it runs by itself when due (automatic runs are {(ReadOnlySettings.AllowAutomaticRuns ? "on" : "off")} in the app)");
+            lines.Add($"phone: {(r.Push == true ? "on" : "off")} ({(ReadOnlySettings.Pushes(r) ? "sent to the phone" : "not sent")})");
             if (r.Cwd is { } cwd) lines.Add($"folder: {cwd}");
             if (r.SessionName is { } name) lines.Add($"session: {name}");
             if (r.Action == ReminderAction.Resume && r.SessionID is { } session && session != r.OriginSessionID) lines.Add($"resume session id: {session}");
@@ -331,7 +337,7 @@ internal static partial class CLI
         /// <summary>Dry run. The plan is shown without writing files or starting a process.</summary>
         private string Plan(Reminder original, bool asJson)
         {
-            var savedSettings = settings();
+            var savedSettings = ReadOnlySettings;
             var rule = RuleNow(original);
             var r = original.Applying(rule);
             var automatic = original.RunsAutomatically(rule);
@@ -386,12 +392,14 @@ internal static partial class CLI
                 1, lateRules: true);
             if (o.Values.Count == 0 && o.Flags.All(flag => flag == "json") && o.LateRules.Count == 0)
                 throw new Usage("edit needs at least one option to change");
+            var prompt = o.Has("prompt-file") ? ReadText(o, "prompt", "prompt-file", Reminder.PromptMaxBytes, "prompt", "32 KB") : null;
+            var command = o.Has("run-file") ? ReadText(o, "run", "run-file", Reminder.CommandMaxBytes, "command", "8 KB", command: true) : null;
             var saved = Mutate(file =>
             {
                 var i = Index(o.Positional[0], file);
                 var r = file.Reminders[i];
                 if (r.Status != ReminderStatus.Scheduled) throw new Failure($"{r.Id}: {Reminder.Refusal.NotScheduled(r.Status).Message}");
-                var changed = Apply(o, r, adding: false);
+                var changed = Apply(o, r, adding: false, prompt, command);
                 Reminder edited;
                 try { edited = r.Edited(_ => changed, o.Has("in") || o.Has("at") ? now : null, Home); }
                 catch (Reminder.Refusal e) { throw new Usage(e.Message); }
@@ -518,6 +526,10 @@ internal static partial class CLI
 
         private Reminder Mutate(Func<ReminderFile, Reminder> body)
         {
+            // Once committed, the response can still identify the change if settings were unreadable.
+            mutating = true;
+            try { mutationSettings = settingsSnapshot.Value; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecodeException or TimeoutException) { }
             var saved = store.Mutate(body);
             CheckStore();
             return saved ?? throw new Failure("nothing was changed");
@@ -574,7 +586,7 @@ internal static partial class CLI
         private static AgentKind ParseAgent(string raw) =>
             RawValue.Parse<AgentKind>(raw) ?? throw new Usage("--agent takes claude or codex");
 
-        private Reminder Apply(Options o, Reminder r, bool adding)
+        private Reminder Apply(Options o, Reminder r, bool adding, string? promptInput = null, string? commandInput = null)
         {
             if (o.Value("title") is { } title)
             {
@@ -612,7 +624,7 @@ internal static partial class CLI
                     break;
                 case "run":
                 case "run-file":
-                    var command = ReadText(o, "run", "run-file", Reminder.CommandMaxBytes, "command", "8 KB");
+                    var command = commandInput ?? ReadText(o, "run", "run-file", Reminder.CommandMaxBytes, "command", "8 KB", command: true);
                     if (Reminder.CommandProblem(command) is { } problem) throw new Usage(problem.ToLowerInvariant());
                     r = r with { Action = ReminderAction.Command, Command = command, SessionID = null, Prompt = "", CloseWhenDone = false };
                     break;
@@ -627,7 +639,7 @@ internal static partial class CLI
             {
                 if (r.Action is not (ReminderAction.Resume or ReminderAction.New))
                     throw new Usage("--prompt needs --resume-self, --resume or --new-session");
-                r = r with { Prompt = ReadText(o, "prompt", "prompt-file", Reminder.PromptMaxBytes, "prompt", "32 KB") };
+                r = r with { Prompt = promptInput ?? ReadText(o, "prompt", "prompt-file", Reminder.PromptMaxBytes, "prompt", "32 KB") };
             }
             if (o.Value("cwd") is { } path)
             {
@@ -653,7 +665,14 @@ internal static partial class CLI
                 throw new Usage("--auto needs an action: --resume-self, --resume, --new-session or --run");
             if (o.Has("clear-late-rules")) r = r with { LateRules = [] };
             LateRule[] rules;
-            try { rules = o.LateRules.Select(pair => LateRule.Parse(pair.Duration, pair.Then)).ToArray(); }
+            try
+            {
+                rules = o.LateRules.Select(pair =>
+                {
+                    var rule = LateRule.Parse(pair.Duration, pair.Then);
+                    return rule.Then == LateRule.Kind.Command ? rule with { Text = NormalizeCommand(rule.Text) } : rule;
+                }).ToArray();
+            }
             catch (When.Invalid e) { throw new Usage(e.Message); }
             var durations = rules.Select(rule => rule.After).ToHashSet();
             if (durations.Count != rules.Length) throw new Usage("two --if-late rules have the same duration");
@@ -724,15 +743,19 @@ internal static partial class CLI
         private static readonly UnicodeEncoding Utf16LE = new(false, false, true);
         private static readonly UnicodeEncoding Utf16BE = new(true, false, true);
 
-        /// <summary>Verbatim text, bounded by the number of bytes it takes in UTF-8.</summary>
-        private string ReadText(Options o, string inline, string file, int maxBytes, string what, string size)
+        private static string NormalizeCommand(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        /// <summary>Text bounded by the number of bytes it takes in UTF-8. Only commands normalize line endings.</summary>
+        private string ReadText(Options o, string inline, string file, int maxBytes, string what, string size, bool command = false)
         {
             if (o.Has(inline) && o.Has(file)) throw new Usage($"use --{inline} or --{file}, not both");
             var text = o.Value(inline);
             if (text is null)
             {
                 var path = o.Value(file)!;
-                var buffer = path == "-" ? stdin() : ReadInputFile(path, file, maxBytes * 2 + 3);
+                // In the largest Windows encoding, a single normalized newline takes four input bytes.
+                var rawLimit = command ? maxBytes * 2 : maxBytes;
+                var buffer = path == "-" ? stdin() : ReadInputFile(path, file, rawLimit * 2 + 3);
                 ReadOnlySpan<byte> data = buffer;
                 if (data.StartsWith(new byte[] { 0xFF, 0xFE, 0, 0 }) || data.StartsWith(new byte[] { 0, 0, 0xFE, 0xFF }))
                     throw new Usage($"the {what} is not UTF-8 text");
@@ -740,10 +763,11 @@ internal static partial class CLI
                 if (data.StartsWith(new byte[] { 0xEF, 0xBB, 0xBF })) data = data[3..];
                 else if (data.StartsWith(new byte[] { 0xFF, 0xFE })) { encoding = Utf16LE; data = data[2..]; }
                 else if (data.StartsWith(new byte[] { 0xFE, 0xFF })) { encoding = Utf16BE; data = data[2..]; }
-                if (data.Length > (encoding == Utf8 ? maxBytes : maxBytes * 2)) throw new Usage($"the {what} is longer than {size}");
+                if (data.Length > (encoding == Utf8 ? rawLimit : rawLimit * 2)) throw new Usage($"the {what} is longer than {size}");
                 try { text = encoding.GetString(data); }
                 catch (DecoderFallbackException) { throw new Usage($"the {what} is not UTF-8 text"); }
             }
+            if (command) text = NormalizeCommand(text);
             if (Utf8.GetByteCount(text) > maxBytes) throw new Usage($"the {what} is longer than {size}");
             if (Text.Trim(text).Length == 0) throw new Usage($"the {what} is empty");
             return text;
@@ -773,8 +797,8 @@ internal static partial class CLI
 
         private IEnumerable<string> Warnings(Reminder r, bool? running)
         {
-            var saved = settings();
             if (running == false) yield return NotRunningWarning;
+            if (ReportSettings is not { } saved) yield break;
             if (r.Auto && !saved.AllowAutomaticRuns) yield return AutomaticOffWarning;
             if (r.Push == true && !saved.PhoneReady) yield return PhoneOffWarning;
         }
@@ -820,7 +844,7 @@ internal static partial class CLI
                 ("launched_session", r.LaunchedSessionID), ("app_running", running), ("warning", Present(warnings)), ("auto", r.Auto),
                 ("command", full ? Present(r.Command) : null), ("late_rules", r.LateRules.Count == 0 ? null : Json.Array(r.LateRules.Select(LateRuleOutput))),
                 ("late_rule_now", LateRuleOutput(RuleNow(r))), ("last_run_at", r.LastRunAt?.Iso()), ("exit_status", r.ExitStatus), ("output_log", LogPath(r)),
-                ("push", r.Push == true), ("sends_to_phone", settings().Pushes(r)), ("session_name", r.SessionName), ("subject", r.Subject),
+                ("push", r.Push == true), ("sends_to_phone", ReportSettings?.Pushes(r)), ("session_name", r.SessionName), ("subject", r.Subject),
                 ("session_id", r.OriginSessionID), ("origin_cwd", r.OriginCwd), ("origin_agent", r.OriginAgent?.Raw()),
                 ("agent_state", r.AgentPhase?.Raw()), ("automatic_run_at", r.AutomaticRunAt?.Iso()), ("seen_at", r.SeenAt?.Iso()),
                 ("agent_done_at", r.AgentDoneAt?.Iso()), ("agent_by", r.AgentBy), ("agent_note", r.AgentNote),

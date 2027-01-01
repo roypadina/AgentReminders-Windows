@@ -8,14 +8,25 @@ internal sealed class AppLauncher(ILauncher terminal, string runsDir, string hom
 
     public bool IsInstalled(Launcher launcher) => terminal.IsInstalled(launcher);
 
-    public Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request) => Task.Run(() =>
+    public async Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request)
     {
-        // Claude Code and Codex are looked up with what is saved in Windows now, not with what was there when the app started.
-        var env = environment();
-        LaunchPlanner.Preflight(r, env);
-        return terminal.Launch(LaunchPlanner.Plan(r, request.Settings, Guid.NewGuid().ToString("D"), runsDir, home, request.NewSessionID,
-            (clock ?? SystemClock.Shared).Now, terminal.IsInstalled, request.Unavailable, request.Automatic, env: env));
-    });
+        LaunchPlan plan;
+        try
+        {
+            plan = await Task.Run(() =>
+            {
+                // Look up agent programs using what is saved in Windows now.
+                var env = environment();
+                LaunchPlanner.Preflight(r, env);
+                return LaunchPlanner.Plan(r, request.Settings, request.RunID ?? Guid.NewGuid().ToString("D"), runsDir, home,
+                    request.NewSessionID, (clock ?? SystemClock.Shared).Now, terminal.IsInstalled, request.Unavailable,
+                    request.Automatic, env: env);
+            });
+        }
+        finally { request.Confirm?.Invoke(); }
+        return await terminal.Launch(plan);
+    }
+
 }
 
 /// <summary>A reminder's event becomes an ntfy message.</summary>

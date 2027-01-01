@@ -64,6 +64,22 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public void DemoWithAnExplicitStoreLeavesExistingRemindersUntouched()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var path = folder["reminders.json"];
+        var original = new Reminder("abcd0001", "Original", clock.Now, clock.Now, "user");
+        var file = new ReminderStore(path);
+        file.Mutate(data => data.Reminders = [original]);
+        var bytes = folder.Text("reminders.json");
+        using var demo = Store.Create(folder.Env((Store.DemoVariable, "1"), ("AGENT_REMINDERS_STORE", path)),
+            (data, mode, foreign) => new ModelFakes().Store(data, clock, mode, foreign: foreign));
+        Assert.Equal(Fixtures.Reminders(clock.Now, demo.Calendar), demo.Reminders);
+        Assert.Equal(bytes, folder.Text("reminders.json"));
+    }
+
+    [Fact]
     public void LauncherChoicesShowInstalledAndKeepTheSelectedUnavailableLauncher()
     {
         var clock = new Clock();

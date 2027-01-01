@@ -11,7 +11,7 @@ try
 
     var store = new ReminderStore(ReminderStore.DefaultPath, repair: false);
     var result = CLI.Run(args, store, env, DateTimeOffset.UtcNow,
-        appRunning: () => AppPresence.Running(home), installed: new TerminalLauncher(store.RunsDirectory!).IsInstalled, settings: () => LaunchSettings.Saved(),
+        appRunning: () => AppPresence.Running(home), installed: new TerminalLauncher(store.RunsDirectory!).IsInstalled, settings: () => LaunchSettings.CliSnapshot(),
         version: CliHost.Version(), stdin: CliHost.ReadStdin, launch: CLI.HostLaunch(env));
     if (result.Output.Length > 0) Console.Out.Write(result.Output + "\n");
     if (result.Error.Length > 0) Console.Error.Write(result.Error + "\n");

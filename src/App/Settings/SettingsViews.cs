@@ -97,12 +97,14 @@ internal sealed class SettingsViews
                 "Show a made-up reminder in this style; its buttons only close it").Named($"Preview — {setting.Label}");
             return (UIElement)(line = new PDLine(setting.Label, control: new PDFlow(8, selector, preview)));
         }).Append(new PDBlock(V(4, restore, restoreProblem))).ToArray();
-        return new PDPane(
+        var pane = new PDPane(
             new PDGroup("Show", ShowCaption, null, new PDBlock(ShowGrid())),
             new PDGroup("Pop-ups", SettingsPages.PopupCaption, null, styles),
             new PDGroup("", SettingsPages.GroupRowsCaption, null, PickerSetting("Reminders in a group",
                 Enum.GetValues<GroupRows>().Select(value => (value, SettingsPages.GroupRowsTitle(value))), () => store.GroupRows,
                 value => store.SetPreference("groupRows", value.Raw()))));
+        pane.Unloaded += (_, _) => store.Panels.ClosePreview();
+        return pane;
     }
 
     private Grid ShowGrid()

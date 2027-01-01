@@ -26,11 +26,13 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     private readonly List<MarkNotice> marks = [];
     private readonly Dictionary<string, DateTimeOffset> sounded = new(StringComparer.Ordinal);
     private readonly HashSet<Guid> collapsed = [];
+    private readonly HashSet<Guid> waitingSounds = [];
+    private readonly Dictionary<Guid, string> waitingAnnouncements = [];
     private List<AlertItem> items = [];
     private AlertItem? note, preview;
     private Guid? expanded;
     private DateTimeOffset? lastSound;
-    private bool pointer, menu, dragging;
+    private bool pointer, menu, dragging, waitingForLeave;
     private PopupState state = new(PopupStyle.Hairline);
     internal PopupView View { get; private set; } = PopupView.Empty;
     internal bool IsEmpty => View.Item is null;
@@ -62,40 +64,45 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         if (note is not null) items.Add(note);
         if (fresh.Length != 0)
         {
-            if (preview is not null) Remove(preview, EndedBy.App, Why.Replaced);
-            foreach (var d in fresh) Chime(d.Reminder!);
-            Announce(due.Count == 1 ? $"Reminder due: {fresh[0].Reminder!.Title}" : $"{due.Count} reminders due");
+            EndPreview(Why.Replaced);
+            foreach (var d in fresh)
+            {
+                Chime(d);
+                waitingAnnouncements[d.ID] = $"Reminder due: {d.Reminder!.Title}";
+            }
         }
         var known = store.Reminders.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var id in sounded.Keys.Where(id => !known.Contains(id)).ToArray()) sounded.Remove(id);
         Apply();
     }
 
-    private static bool SameFire(AlertItem a, AlertItem b) =>
-        a.Kind == b.Kind && a.ID == b.ID && a.Reminder?.FireAt == b.Reminder?.FireAt;
+    internal static bool SameFire(AlertItem a, AlertItem b) =>
+        a.Kind == b.Kind && a.ID == b.ID && a.Reminder?.DueAt == b.Reminder?.DueAt &&
+        a.Reminder?.FireAt == b.Reminder?.FireAt;
 
-    private void Chime(Reminder r)
+    private void Chime(AlertItem item)
     {
+        var r = item.Reminder!;
         if (sounded.TryGetValue(r.Id, out var fire) && fire == r.FireAt) return;
         sounded[r.Id] = r.FireAt;
-        if (!store.PlaySound || lastSound is { } at && store.Now.Since(at) < 5) return;
-        lastSound = store.Now;
-        output.Sound();
+        if (store.PlaySound) waitingSounds.Add(item.ID);
     }
 
     internal void ShowRan(Reminder r, Reminder notice)
     {
+        EndPreview(Why.Replaced);
         var id = ReminderNotices.Id(notice);
         foreach (var item in ran.Where(i => i.Reminder?.Id == r.Id).ToArray()) Remove(item, EndedBy.App, Why.Replaced);
         ran.Add(new(id, NoticeKind.Ran, r));
         if (ran.Count > 3) Remove(ran[0], EndedBy.App, Why.Replaced);
-        Announce($"Ran automatically: {r.Title}");
+        waitingAnnouncements[id] = $"Ran automatically: {r.Title}";
     }
 
     internal void ShowMark(Reminder r, Reminder.AgentMark mark)
     {
         var existing = items.FirstOrDefault(i => i.Reminder?.Id == r.Id && i.Kind is NoticeKind.Reminder or NoticeKind.Ran);
         if (existing is null && (store.IsPaused || !store.PopupPrefs.Shows(PopupPrefs.Kind.Marks, r))) return;
+        EndPreview(Why.Replaced);
         if (existing is not null) Remove(existing, EndedBy.Agent,
             mark == Reminder.AgentMark.Dismissed ? Why.Dismissed : Why.Resolved);
         foreach (var old in marks.Where(m => m.Item.Reminder?.Id == r.Id).ToArray()) Remove(old.Item, EndedBy.Agent, Why.Replaced);
@@ -112,12 +119,28 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     /// <summary>Starts a mark's lifetime only when its notification is visible, alone or in a group.</summary>
     internal void Shown(IEnumerable<Guid> ids)
     {
-        if (marks.Count == 0) return;
+        if (waitingSounds.Count == 0 && waitingAnnouncements.Count == 0 && marks.All(mark => mark.ShownAt is not null)) return;
         var visible = ids.ToHashSet();
+        var now = store.CurrentTime;
+        // Rate-limit what actually plays. Sounds for notices delivered together coalesce.
+        if (waitingSounds.RemoveWhere(visible.Contains) != 0 && store.PlaySound &&
+            (lastSound is null || now.Since(lastSound.Value) >= 5))
+        {
+            lastSound = now;
+            output.Sound();
+        }
+        var due = items.Where(item => item.Kind == NoticeKind.Reminder && visible.Contains(item.ID) &&
+            waitingAnnouncements.ContainsKey(item.ID)).ToArray();
+        if (due.Length > 1)
+        {
+            foreach (var item in due) waitingAnnouncements.Remove(item.ID);
+            Announce($"{due.Length} reminders due");
+        }
+        foreach (var id in visible)
+            if (waitingAnnouncements.Remove(id, out var text)) Announce(text);
         var delivered = marks.Where(m => m.ShownAt is null && visible.Contains(m.Item.ID)).ToArray();
         if (delivered.Length == 0) return;
 
-        var now = store.CurrentTime;
         foreach (var mark in delivered)
         {
             if (now >= mark.FreshUntil) continue; // The store timer may be due in the same dispatcher turn.
@@ -128,40 +151,115 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         if (store.AppMode == Store.Mode.Fixture) Sync();
     }
 
-    internal void ShowNote(string title, string text, string file = "reminders.json")
+    internal Guid ShowNote(string title, string text, string file = "reminders.json")
     {
+        EndPreview(Why.Replaced);
         if (note is not null) Remove(note, EndedBy.App, Why.Replaced);
         note = new(Guid.NewGuid(), NoticeKind.Note, Title: title, Text: text, File: file);
+        var id = note.ID;
         Announce($"{title}. {text}");
         Sync();
+        return id;
+    }
+
+    internal void ClearNote(Guid? id)
+    {
+        if (note is { } current && current.ID == id) Remove(current, EndedBy.App, Why.Resolved);
+    }
+
+    private bool EndPreview(Why why)
+    {
+        if (preview is not { } sample) return false;
+        Remove(sample, EndedBy.App, why);
+        return true;
+    }
+
+    internal void ClosePreview()
+    {
+        if (EndPreview(Why.Dismissed)) Apply();
     }
 
     internal void ShowPreview(PopupCase @case)
     {
-        if (preview is not null) Remove(preview, EndedBy.App, Why.Replaced);
+        EndPreview(Why.Replaced);
         preview = new(Guid.NewGuid(), NoticeKind.Preview, Preview: @case);
         Apply();
     }
 
-    internal async Task<bool> Invoke(AlertItem item, ActionButton button, Remind.Option? option = null)
+    internal bool CanPress(AlertItem item, ActionButton button)
     {
         if (!button.Enabled) return false;
-        if (item.Kind == NoticeKind.Preview)
-            return button.Kind == ActionKind.PreviewClose && Dismiss(item);
-        if (button.Kind is ActionKind.Close or ActionKind.Dismiss or ActionKind.DismissAll) return Dismiss(item);
-        if (button.Kind == ActionKind.OpenMain) { store.OpenMain(); return true; }
-        if (item.Reminder is not { } r || store.Reminder(r.Id) is not { } current || ReminderNotices.Id(current) != item.ID ||
-            item.Kind == NoticeKind.Reminder && (current.FireAt != r.FireAt || current.State(store.Now) != ReminderState.Due))
-            return false;
-        switch (button.Kind)
+        if (button.Kind == ActionKind.DismissAll)
+            return item.ID == View.Item?.ID && button.Members is { Count: > 0 } members &&
+                members.All(shown => items.Any(next => Matches(shown, next, ActionKind.Dismiss)) &&
+                    (shown.Kind != NoticeKind.Reminder || CanAct(shown.Reminder!, ActionKind.Dismiss, due: true)));
+
+        var row = View.Rows.FirstOrDefault(r => r.Item.ID == item.ID);
+        var current = View.Item?.ID == item.ID ? View.Item : row?.Item;
+        var card = View.Item?.ID == item.ID ? View.Content : row?.Content;
+        return current is not null && card is not null && Matches(item, current, button.Kind) &&
+            (card.Close == button || card.Buttons.Contains(button)) &&
+            (item.Kind != NoticeKind.Reminder || CanAct(item.Reminder!, button.Kind, due: true));
+    }
+
+    private static bool Matches(AlertItem shown, AlertItem current, ActionKind kind) =>
+        SameFire(shown, current) && (shown.Kind == NoticeKind.Reminder
+            ? NotificationContent.Matches(shown.Reminder!, current.Reminder, kind)
+            : shown == current);
+
+    private bool CanAct(Reminder shown, ActionKind kind, bool due)
+    {
+        var current = store.Reminder(shown.Id);
+        var blockedWhileRunning = kind is ActionKind.Run or ActionKind.StartNewSession || due && kind == ActionKind.Dismiss;
+        return NotificationContent.Matches(shown, current, kind) && (!due || current!.State(store.CurrentTime) == ReminderState.Due) &&
+            (!blockedWhileRunning || !store.Launching.Contains(shown.Id) && !store.RunningAutomatically(shown.Id)) &&
+            (kind != ActionKind.StartNewSession || store.Failures.GetValueOrDefault(shown.Id)?.Error?.OffersNewSession == true);
+    }
+
+    internal async Task<bool> Invoke(AlertItem item, ActionButton button, MenuEntry? choice = null)
+    {
+        if (!store.RefreshForNoticeAction() || !CanPress(item, button) ||
+            (button.Menu is { } options ? choice is not { Enabled: true, Separator: false } || !options.Contains(choice) : choice is not null))
+            return Redraw();
+
+        var kind = choice?.Kind ?? button.Kind;
+        if (item.Kind == NoticeKind.Preview) return kind == ActionKind.PreviewClose && Dismiss(item);
+        if (kind == ActionKind.DismissAll) return DismissAll(button.Members!, EndedBy.You);
+        if (kind is ActionKind.Close or ActionKind.Dismiss) return Dismiss(item);
+        if (kind == ActionKind.OpenMain) { store.OpenMain(); return true; }
+        if (item.Reminder is not { } r || !CanAct(r, kind, due: item.Kind == NoticeKind.Reminder)) return Redraw();
+        return await Act(r, kind, choice?.Option, tray: false);
+    }
+
+    internal async Task<bool> InvokeTray(Reminder shown, MenuEntry entry)
+    {
+        if (!entry.Enabled || !store.RefreshForNoticeAction() || !CanAct(shown, entry.Kind, due: false))
+            return Redraw();
+        return await Act(shown, entry.Kind, entry.Option, tray: true);
+    }
+
+    private bool Redraw()
+    {
+        Apply();
+        return false;
+    }
+
+    private async Task<bool> Act(Reminder r, ActionKind kind, Remind.Option? option, bool tray)
+    {
+        switch (kind)
         {
             case ActionKind.Run:
             case ActionKind.StartNewSession:
-                return store.Run(r.Id, button.Kind == ActionKind.StartNewSession) is { } run && await run is null;
-            case ActionKind.Done: return store.Close([r.Id], ReminderStatus.Done);
-            case ActionKind.Snooze: return store.Snooze([r.Id], option ?? store.DefaultSnooze);
+                return store.Run(r.Id, kind == ActionKind.StartNewSession, shown: r) is { } run && await run is null;
+            case ActionKind.Done: return store.Close([r.Id], ReminderStatus.Done, offerUndo: tray, shown: [r]);
+            case ActionKind.Dismiss: return store.Close([r.Id], ReminderStatus.Dismissed, offerUndo: tray, shown: [r]);
+            case ActionKind.Snooze: return store.Snooze([r.Id], option ?? store.DefaultSnooze, shown: r);
             case ActionKind.Details: store.Reveal(r.Id); return true;
-            case ActionKind.CopyForAgent: return await store.CopyForAgent(r.Id, Store.CopyFeedback.Popup);
+            case ActionKind.Edit: store.Edit(r.Id); return true;
+            case ActionKind.CopyForAgent:
+                var copied = await store.CopyForAgent(r.Id, tray ? Store.CopyFeedback.Menu : Store.CopyFeedback.Popup);
+                if (!copied && tray) ShowNote("Couldn’t Copy", Store.ClipboardBusy, "");
+                return copied;
             case ActionKind.Output: store.ShowOutput(r.Id); return true;
             default: return false;
         }
@@ -170,6 +268,7 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     internal void Hold(bool onCard, bool onMenu, bool isDragging)
     {
         (pointer, menu, dragging) = (onCard, onMenu, isDragging);
+        if (!Held) waitingForLeave = false;
         store.RefreshPresentation();
         if (store.AppMode == Store.Mode.Fixture) Sync();
     }
@@ -185,12 +284,15 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     {
         var row = View.Rows.FirstOrDefault(r => r.Item.ID == id);
         if (row is null) return;
+        var previous = expanded;
         if (row.Urgent || store.GroupRows == GroupRows.Always)
         {
-            if (!collapsed.Add(id)) collapsed.Remove(id);
+            if (row.Expanded) collapsed.Add(id);
+            else collapsed.Remove(id);
+            if (expanded == id) expanded = null;
         }
         else expanded = expanded == id ? null : id;
-        Apply();
+        Apply(id, previous);
     }
 
     internal void EndReminder(Reminder r, EndedBy who, Why why)
@@ -202,6 +304,8 @@ internal sealed class NotificationPanels(Store store, INotifications output)
 
     private void Remove(AlertItem item, EndedBy who, Why why)
     {
+        waitingSounds.Remove(item.ID);
+        waitingAnnouncements.Remove(item.ID);
         items.Remove(item);
         ran.Remove(item);
         marks.RemoveAll(m => m.Item == item);
@@ -212,37 +316,38 @@ internal sealed class NotificationPanels(Store store, INotifications output)
 
     internal bool Dismiss(AlertItem item, EndedBy who = EndedBy.You)
     {
-        if (item.Kind == NoticeKind.Block) return DismissAll(who);
-        var current = item.Kind == NoticeKind.Preview ? preview : items.FirstOrDefault(i => SameFire(i, item));
-        if (current is null || current.ID != item.ID) return false;
+        if (item.Kind == NoticeKind.Block) return item.ID == View.Item?.ID && DismissAll(who);
+        var current = item.Kind == NoticeKind.Preview ? preview : items.FirstOrDefault(i => Matches(item, i, ActionKind.Dismiss));
+        if (current is null || current.ID != item.ID) return Redraw();
         if (current.Kind == NoticeKind.Reminder)
-            return !store.Launching.Contains(current.Reminder!.Id) &&
-                store.Close([current.Reminder.Id], ReminderStatus.Dismissed, who);
+            return CanAct(item.Reminder!, ActionKind.Dismiss, due: true) &&
+                store.Close([item.Reminder!.Id], ReminderStatus.Dismissed, who, shown: [item.Reminder]);
         Remove(current, who, Why.Dismissed);
         Apply();
         return true;
     }
 
-    internal bool DismissAll(EndedBy who = EndedBy.You)
+    internal bool DismissAll(EndedBy who = EndedBy.You) =>
+        View.Item is { } item && View.Content?.Close is { Members: { } members } button && CanPress(item, button) &&
+        DismissAll(members, who);
+
+    private bool DismissAll(ValueList<AlertItem> members, EndedBy who)
     {
-        var visible = View.Rows.Select(r => r.Item).ToArray();
-        if (visible.Length == 0 || View.Content?.Close?.Enabled != true) return false;
-        var due = visible.Where(i => i.Kind == NoticeKind.Reminder).Select(i => i.Reminder!.Id).ToArray();
-        if (due.Length != 0 && !store.Close(due, ReminderStatus.Dismissed, who)) return false;
-        foreach (var i in visible.Where(i => i.Kind != NoticeKind.Reminder)) Dismiss(i, who);
+        var due = members.Where(i => i.Kind == NoticeKind.Reminder).Select(i => i.Reminder!).ToArray();
+        if (due.Length != 0 && !store.Close(due.Select(r => r.Id), ReminderStatus.Dismissed, who, shown: due)) return false;
+        foreach (var i in members.Where(i => i.Kind != NoticeKind.Reminder)) Dismiss(i, who);
         return true;
     }
 
     internal static AlertItem? Target(IReadOnlyList<AlertItem> items, AlertItem? current, bool held)
     {
         if (items.Count == 0) return null;
-        if (items.Count > 1)
-        {
-            if (current?.Kind == NoticeKind.Block) return current;
-            if (held && current is not null && items.FirstOrDefault(i => SameFire(i, current)) is { } same) return same;
-            return new(Guid.NewGuid(), NoticeKind.Block);
-        }
-        return held && current?.Kind == NoticeKind.Block && items[0].Kind != NoticeKind.Preview ? current : items[0];
+        if (items[0].Kind == NoticeKind.Preview) return items[0];
+        if (current?.Kind == NoticeKind.Block && (held || items.Count > 1)) return current;
+        if (held && current is not null && current.Kind != NoticeKind.Preview)
+            return items.FirstOrDefault(i => SameFire(i, current)) ??
+                items.FirstOrDefault(i => i.Kind == NoticeKind.Mark && i.ID == current.ID);
+        return items.Count > 1 ? new(Guid.NewGuid(), NoticeKind.Block) : items[0];
     }
 
     internal static (PopupStyle Style, bool Forced) Resolve(AlertItem item, Store store, IReadOnlyDictionary<PopupCase, PopupStyle> styles)
@@ -258,11 +363,12 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         return (PopupStyle.Hairline, item.Kind == NoticeKind.Note);
     }
 
-    private void Apply()
+    private void Apply(Guid? toggled = null, Guid? previouslyExpanded = null)
     {
         var old = View.Item;
         var shown = preview is null ? items : [preview];
-        var target = Target(shown, old, Held);
+        var target = waitingForLeave && preview is null ? null : Target(shown, old, Held);
+        if (target is null && Held && old is { Kind: not NoticeKind.Preview }) waitingForLeave = true;
         if (old?.Kind == NoticeKind.Block && old.ID != target?.ID) output.End(old.ID, EndedBy.App, Why.Replaced);
         if (target is null)
         {
@@ -284,8 +390,11 @@ internal sealed class NotificationPanels(Store store, INotifications output)
             foreach (var item in shown)
             {
                 var urgent = Resolve(item, store, styles).Forced;
-                rows.Add(new(item, NotificationContent.Card(store, item, PopupStyle.Hairline, row: true), urgent,
-                    (urgent || store.GroupRows == GroupRows.Always) && !collapsed.Contains(item.ID) || expanded == item.ID));
+                var open = (urgent || store.GroupRows == GroupRows.Always) && !collapsed.Contains(item.ID) || expanded == item.ID;
+                if (Held && (toggled is null || item.ID != toggled && item.ID != previouslyExpanded) &&
+                    View.Rows.FirstOrDefault(row => SameFire(row.Item, item)) is { } before)
+                    open = before.Expanded;
+                rows.Add(new(item, NotificationContent.Card(store, item, PopupStyle.Hairline, row: true), urgent, open));
             }
         }
         var content = target.Kind == NoticeKind.Block ? NotificationContent.Block(rows) : NotificationContent.Card(store, target, state.Style);

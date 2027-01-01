@@ -50,6 +50,32 @@ public sealed class AppLauncherTests : IDisposable
     }
 
     [Fact]
+    public async Task PermissionChangedDuringPreflightIsReadBeforeTheTerminalLaunch()
+    {
+        var clock = new Clock();
+        var terminal = new Terminal();
+        var prefs = Prefs.File(test["settings.json"]);
+        prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, true);
+        var file = new ReminderStore(null);
+        var r = Session(ReminderAction.New) with { DueAt = clock.Now, Auto = true };
+        file.Mutate(data => data.Reminders = [r]);
+        var launcher = new AppLauncher(terminal, test["runs"], test.Path, clock, () =>
+        {
+            prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, false);
+            return Env();
+        });
+        using var store = new Store(file, Store.Mode.App, false, prefs, clock, launcher, home: test.Path);
+        store.Start();
+        await store.AutomaticDrain;
+        Assert.Empty(terminal.Plans);
+        Assert.Equal(ReminderStatus.Scheduled, store.Reminder(r.Id)?.Status);
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Empty(terminal.Plans);
+        Assert.Contains("automatic runs are off", store.LateNote(store.Reminder(r.Id)!));
+    }
+
+    [Fact]
     public async Task ARefusalComesBeforeAnyWindow()
     {
         var terminal = new Terminal();

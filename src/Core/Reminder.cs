@@ -169,7 +169,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return Encoding.UTF8.GetByteCount(text) > PromptMaxBytes ? "The prompt is longer than 32 KB" : null;
     }
 
-    internal ValueList<(Field Field, string Message)> Problems(DateTimeOffset? now = null, string? home = null)
+    internal ValueList<(Field Field, string Message)> Problems(DateTimeOffset? now = null, string? home = null, bool checkUnusedFolder = true)
     {
         var found = new List<(Field, string)>();
         if (Text.TrimSpaces(Title).Length == 0) found.Add((Field.Title, "The title is empty"));
@@ -178,7 +178,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         if (DueAt <= now) found.Add((Field.When, "The time is in the past"));
         if (Action == ReminderAction.Resume && !LaunchPlanner.IsValidSessionID(SessionID ?? ""))
             found.Add((Field.Session, string.IsNullOrEmpty(SessionID) ? "A session id is needed to resume a session" : LaunchError.BadSessionID().Message));
-        if (Action != ReminderAction.Remind || Cwd is not null || LateRules.Any(x => x.Then == AgentReminders.LateRule.Kind.Command))
+        if (Action != ReminderAction.Remind || (checkUnusedFolder && Cwd is not null) || LateRules.Any(x => x.Then == AgentReminders.LateRule.Kind.Command))
         {
             if (string.IsNullOrEmpty(Cwd)) found.Add((Field.Folder, "A folder is needed to start the session in"));
             else
@@ -277,16 +277,20 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return r with { AgentDoneAt = now, AgentBy = by, AgentNote = note ?? AgentNote };
     }
 
-    internal Reminder Launched(string? sessionID, DateTimeOffset now, bool automatic = false) =>
-        Closed(ReminderStatus.Done, "launch", now).ClearAgentMarks() with
-        {
-            LaunchedAt = now, LaunchedSessionID = sessionID, AutomaticRunAt = automatic ? now : null,
-        };
-
-    internal Reminder RanCommand(int status, DateTimeOffset startedAt, DateTimeOffset now)
+    internal Reminder Launched(string? sessionID, DateTimeOffset now, bool automatic = false, Reminder? beforeLaunch = null)
     {
-        var r = this with { LastRunAt = startedAt, ExitStatus = status };
-        return status == 0 && Status == ReminderStatus.Scheduled ? r.Launched(null, now) : r;
+        var r = Closed(ReminderStatus.Done, "launch", now);
+        // Compare values as well as times: the store rounds marks to whole seconds.
+        if (beforeLaunch is null || (SeenAt, AgentDoneAt, AgentBy, AgentNote) ==
+            (beforeLaunch.SeenAt, beforeLaunch.AgentDoneAt, beforeLaunch.AgentBy, beforeLaunch.AgentNote))
+            r = r.ClearAgentMarks();
+        return r with { LaunchedAt = now, LaunchedSessionID = sessionID, AutomaticRunAt = automatic ? now : null, ExitStatus = null };
+    }
+
+    internal Reminder RanCommand(int status, DateTimeOffset startedAt, DateTimeOffset now, Reminder? beforeLaunch = null)
+    {
+        var r = status == 0 && Status == ReminderStatus.Scheduled ? Launched(null, now, beforeLaunch: beforeLaunch) : this;
+        return r with { LastRunAt = startedAt, ExitStatus = status };
     }
 
     internal static string? LogName(string id, DateTimeOffset at) =>
@@ -321,16 +325,16 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
 
     /// <summary>Roll open repeats, then handle each due fire once, oldest first. Skipped runs keep their panels.</summary>
     internal static (ValueList<string> Runs, ValueList<string> Skipped) HandleDue(List<Reminder> reminders, DateTimeOffset now, bool allowed,
-        int maxRuns = AutomaticRunsPerPass, TimeZoneInfo? calendar = null)
+        int maxRuns = AutomaticRunsPerPass, TimeZoneInfo? calendar = null, Func<Reminder, bool>? exclude = null)
     {
         var runs = new List<string>();
         var skipped = new List<string>();
         for (var i = 0; i < reminders.Count; i++)
-            if (reminders[i].NeedsRoll(now, calendar)) reminders[i] = reminders[i].Roll(now, calendar);
+            if (exclude?.Invoke(reminders[i]) != true && reminders[i].NeedsRoll(now, calendar)) reminders[i] = reminders[i].Roll(now, calendar);
         foreach (var i in Enumerable.Range(0, reminders.Count).OrderBy(i => reminders[i].FireAt))
         {
             var r = reminders[i];
-            if (!r.NeedsHandling(now)) continue;
+            if (exclude?.Invoke(r) == true || !r.NeedsHandling(now)) continue;
             var handling = r.HandlingAt(now.Since(r.FireAt), allowed);
             r = r with { HandledAt = now };
             if (handling == Handling.Expire) r = r.Closed(ReminderStatus.Expired, "rule", now);
@@ -346,13 +350,13 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return ClearAgentMarks() with { Status = ReminderStatus.Scheduled, ClosedAt = null, ClosedBy = "", SnoozedUntil = null };
     }
 
-    internal Reminder Edited(Func<Reminder, Reminder> change, DateTimeOffset? now = null, string? home = null)
+    internal Reminder Edited(Func<Reminder, Reminder> change, DateTimeOffset? now = null, string? home = null, bool checkUnusedFolder = true)
     {
         if (Status != ReminderStatus.Scheduled) throw Refusal.NotScheduled(Status);
         var r = change(this);
         var moved = r.DueAt != DueAt;
         if (moved) r = r with { SnoozedUntil = null, HandledAt = null };
-        var problems = r.Problems(moved ? now : null, home);
+        var problems = r.Problems(moved ? now : null, home, checkUnusedFolder);
         if (problems.Count != 0) throw Refusal.Invalid(problems[0].Message);
         return r;
     }
@@ -367,14 +371,17 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return latest > FireAt ? ClearAgentMarks() with { DueAt = latest.Value, SnoozedUntil = null, HandledAt = null } : this;
     }
 
-    /// <summary>The app and CLI call this in the same change that closed the old occurrence, so Undo takes both back.</summary>
-    internal static void FollowSeries(List<Reminder> reminders, DateTimeOffset now, TimeZoneInfo? calendar = null)
+    /// <summary>The app and CLI call this in the same change that closed the old occurrence, so Undo takes both back.
+    /// A failed command stays due; its next time replaces it (<see cref="Roll"/>), so failures never pile up.</summary>
+    internal static void FollowSeries(List<Reminder> reminders, DateTimeOffset now, TimeZoneInfo? calendar = null,
+        Func<Reminder, bool>? exclude = null)
     {
         var count = reminders.Count;
         for (var i = 0; i < count; i++)
         {
             var old = reminders[i];
-            if (old.Repeating is not { } series || old.Status is not (ReminderStatus.Done or ReminderStatus.Expired)) continue;
+            if (old.Repeating is not { } series || exclude?.Invoke(old) == true ||
+                old.Status is not (ReminderStatus.Done or ReminderStatus.Expired)) continue;
             reminders[i] = old with { Repeating = null };
             if (series.Left <= 0 || series.Next(old.DueAt, now, calendar) is not { } next) continue;
             var id = NewID(reminders.Select(r => r.Id).ToHashSet(StringComparer.Ordinal));
@@ -447,14 +454,14 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return r;
     }
 
-    internal static Dictionary<string, Reminder?> Swap(List<Reminder> reminders, IReadOnlyDictionary<string, Reminder?> to)
+    internal static Dictionary<string, Reminder?> Swap(List<Reminder> reminders, IReadOnlyDictionary<string, Reminder?> to, bool keepRunState = true)
     {
         var replaced = new Dictionary<string, Reminder?>(StringComparer.Ordinal);
         foreach (var (id, record) in to)
         {
             var index = reminders.FindIndex(x => x.Id == id);
             replaced[id] = index < 0 ? null : reminders[index];
-            if (index >= 0 && record is not null) reminders[index] = record.KeepingRunState(reminders[index]);
+            if (index >= 0 && record is not null) reminders[index] = keepRunState ? record.KeepingRunState(reminders[index]) : record;
             else if (index >= 0) reminders.RemoveAt(index);
             else if (record is not null) reminders.Add(record);
         }

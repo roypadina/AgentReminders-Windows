@@ -5,12 +5,19 @@ internal sealed partial class Store
     internal string? ChangeRefusal => File.Failure ?? (File.Busy is null ? null : BusyMessage);
 
     private bool Apply(IEnumerable<string> ids, string undo, Func<Reminder, Reminder> operation, Why? why = null,
-        EndedBy who = EndedBy.You)
+        EndedBy who = EndedBy.You, IReadOnlyList<Reminder>? shown = null, ActionKind kind = ActionKind.None)
     {
+        var stale = false;
         var wanted = ids.ToHashSet(StringComparer.Ordinal);
         var changed = new List<Reminder>();
-        if (!Change(undo, list =>
+        if (!Commit(undo, list =>
         {
+            // The file may have changed again after the UI checked the click.
+            if (shown is not null && shown.Any(r => !NotificationContent.Matches(r, list.Find(next => next.Id == r.Id), kind)))
+            {
+                stale = true;
+                return;
+            }
             for (var i = 0; i < list.Count; i++)
             {
                 var r = list[i];
@@ -22,28 +29,31 @@ internal sealed partial class Store
                 }
                 catch (global::AgentReminders.Reminder.Refusal) { }
             }
+            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id));
         }, resync: false))
         {
             Sync(handle: false);
             return false;
         }
+        if (stale) { Sync(handle: false); return false; }
         if (why is { } reason)
             foreach (var r in changed) Panels.EndReminder(r, who, reason);
         Sync();
         return changed.Count > 0;
     }
 
-    internal bool Snooze(IEnumerable<string> ids, Remind.Option option, EndedBy who = EndedBy.You) =>
-        Snooze(ids, option.Date(clock.Now, Calendar), who);
+    internal bool Snooze(IEnumerable<string> ids, Remind.Option option, EndedBy who = EndedBy.You, Reminder? shown = null) =>
+        Snooze(ids, option.Date(clock.Now, Calendar), who, shown);
 
-    internal bool Snooze(IEnumerable<string> ids, DateTimeOffset until, EndedBy who = EndedBy.You)
+    internal bool Snooze(IEnumerable<string> ids, DateTimeOffset until, EndedBy who = EndedBy.You, Reminder? shown = null)
     {
-        if (!Apply(ids, "Snooze", r => r.Snoozed(until, Now), Why.Snoozed, who)) return false;
+        if (!Apply(ids, "Snooze", r => r.Snoozed(until, Now), Why.Snoozed, who, shown is null ? null : [shown], ActionKind.Snooze)) return false;
         Count("snoozed");
         return true;
     }
 
-    internal bool Close(IEnumerable<string> ids, ReminderStatus status, EndedBy who = EndedBy.You, bool offerUndo = false)
+    internal bool Close(IEnumerable<string> ids, ReminderStatus status, EndedBy who = EndedBy.You, bool offerUndo = false,
+        IReadOnlyList<Reminder>? shown = null)
     {
         if (status is not (ReminderStatus.Done or ReminderStatus.Dismissed)) return false;
         var wanted = ids.ToArray();
@@ -51,11 +61,12 @@ internal sealed partial class Store
         var failed = wanted.Any(failures.ContainsKey);
         var done = status == ReminderStatus.Done;
         if (!Apply(wanted, done ? "Mark as Done" : "Dismiss", r => r.Closed(status, "user", Now),
-                done ? Why.Acted : Why.Dismissed, who)) return false;
+                done ? Why.Acted : Why.Dismissed, who, shown, done ? ActionKind.Done : ActionKind.Dismiss)) return false;
         Count(done ? "done" : "dismissed");
         if (done) CountActed(failed);
         if (offerUndo && title is not null)
         {
+            UndoRefusal = null;
             UndoLine = (done ? "Done: " : "Dismissed: ") + title;
             undoRevision = revision;
             undoUntil = Now.Plus(10);
@@ -87,6 +98,16 @@ internal sealed partial class Store
         var saved = AppMode != Mode.App || TrySetPreference("pausedUntil", until?.Since2001());
         Sync();
         return saved;
+    }
+
+    // Read without a handling pass before checking actions from a drawn notice or tray row.
+    internal bool RefreshForNoticeAction()
+    {
+        if (File.Path is null) return true;
+        Now = clock.Now;
+        var loaded = Load(observe: started);
+        Sync(handle: false);
+        return loaded;
     }
 
     internal void Reveal(string id)
@@ -141,29 +162,27 @@ internal sealed partial class Store
         return id;
     }
 
-    internal string? Save(Reminder draft)
+    internal string? Save(Reminder draft) => Save(draft.Id,
+        current => EditorModel.Merge(Reminder(draft.Id) ?? current, draft, current));
+
+    internal string? Save(string id, Func<Reminder, Reminder> edit)
     {
         string? problem = null;
         Reminder? moved = null;
         var saved = Change("Edit Reminder", list =>
         {
-            var i = list.FindIndex(r => r.Id == draft.Id);
+            var i = list.FindIndex(r => r.Id == id);
             if (i < 0) { problem = "The reminder is gone."; return; }
             try
             {
                 var old = list[i];
-                list[i] = old.Edited(r => draft.KeepingRunState(r) with
-                {
-                    Status = r.Status, ClosedAt = r.ClosedAt, ClosedBy = r.ClosedBy, SnoozedUntil = r.SnoozedUntil,
-                    Repeating = r.Repeating, LaunchedAt = r.LaunchedAt, LaunchedSessionID = r.LaunchedSessionID,
-                    AutomaticRunAt = r.AutomaticRunAt,
-                }, Now, Home);
+                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false);
                 if (old.DueAt != list[i].DueAt) moved = old;
             }
             catch (global::AgentReminders.Reminder.Refusal refusal) { problem = refusal.Message; }
         }, resync: false);
         if (saved && moved is not null) Panels.EndReminder(moved, EndedBy.You, Why.Resolved);
-        Sync(handle: saved);
+        Sync(handle: saved && problem is null);
         return saved ? problem : ChangeRefusal;
     }
 

@@ -173,8 +173,8 @@ public sealed class PopupBlockTests
         Assert.Equal(a, NotificationPanels.Target([a, b], a, held: true));
         Assert.Equal(group, NotificationPanels.Target([b], group, held: true));
         Assert.Equal(b, NotificationPanels.Target([b], group, held: false));
-        Assert.Equal(NoticeKind.Block, NotificationPanels.Target([b, note], a, held: true)?.Kind);
-        Assert.Equal(b, NotificationPanels.Target([b], a, held: true));
+        Assert.Null(NotificationPanels.Target([b, note], a, held: true));
+        Assert.Null(NotificationPanels.Target([b], a, held: true));
         Assert.Equal(preview, NotificationPanels.Target([preview], group, held: true));
         Assert.Equal(preview, NotificationPanels.Target([preview], group, held: false));
         Assert.Equal(NoticeKind.Block, NotificationPanels.Target([a, b], preview, held: true)?.Kind);
@@ -189,6 +189,124 @@ public sealed class PopupBlockTests
         Assert.True(store.Panels.DismissAll());
         Assert.All(store.Reminders, r => Assert.Equal(ReminderStatus.Dismissed, r.Status));
         Assert.True(store.Panels.IsEmpty);
+    }
+
+    [Fact]
+    public async Task DismissAllActsOnTheDrawnGroupIncludingOverflow()
+    {
+        using var store = Fixtures.GroupStore(new Clock());
+        store.Panels.Sync();
+        var drawn = store.Panels.View;
+        const string newID = "9a000008";
+        store.Change(null, list => list.Add(new(newID, "New arrival", store.Now, store.Now, "user")));
+        store.Panels.Sync();
+
+        Assert.True(await store.Panels.Invoke(drawn.Item!, drawn.Content!.Close!));
+        Assert.Equal(ReminderStatus.Scheduled, store.Reminder(newID)?.Status);
+        Assert.All(store.Reminders.Where(r => r.Id != newID), r => Assert.Equal(ReminderStatus.Dismissed, r.Status));
+    }
+
+    [Fact]
+    public async Task PopUpAndTrayButtonsRejectChangesToTheOccurrenceOrAction()
+    {
+        using var store = Fixtures.GroupStore(new Clock(), count: 2);
+        store.Panels.Sync();
+        var drawn = store.Panels.View;
+        var row = drawn.Rows[0];
+        var reminder = row.Item.Reminder!;
+        var dismiss = Menus.Reminder(store, reminder).Single(entry => entry.Kind == ActionKind.Dismiss);
+        store.Change(null, list => list[0] = reminder with { Prompt = "Replacement prompt", Cwd = "another-folder" });
+        store.Panels.Sync();
+
+        Assert.False(await store.Panels.Invoke(row.Item, row.Content.Primary!));
+        Assert.False(await store.Panels.Invoke(row.Item, row.Content.Buttons.Single(b => b.Kind == ActionKind.Done)));
+        Assert.False(await store.Panels.Invoke(drawn.Item!, drawn.Content!.Close!));
+        Assert.False(await store.Panels.InvokeTray(reminder, dismiss));
+        Assert.Empty(store.Failures);
+        Assert.All(store.Reminders, r => Assert.Equal(ReminderStatus.Scheduled, r.Status));
+
+        var moved = store.Reminder(reminder.Id)!;
+        store.Change(null, list => list[0] = moved with { DueAt = store.Now.Plus(3600) });
+        store.Panels.Sync();
+        Assert.False(await store.Panels.InvokeTray(moved, dismiss));
+        Assert.Equal(ReminderStatus.Scheduled, store.Reminder(reminder.Id)?.Status);
+    }
+
+    [Fact]
+    public async Task ATrayClickReadsAnExternalEditBeforeTheWatcherRuns()
+    {
+        using var home = new TestFolder();
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        var path = home["reminders.json"];
+        var file = new ReminderStore(path);
+        var reminder = new Reminder("9a000001", "Run sample", clock.Now.WholeSecond(), clock.Now.WholeSecond(), "user")
+        {
+            Action = ReminderAction.New, Cwd = home["work"], Prompt = "Original prompt",
+        };
+        file.Mutate(data => data.Reminders = [reminder]);
+        using var store = fakes.Store(file, clock, home: home[""]);
+        var run = Menus.Reminder(store, store.Reminders.Single()).Single(entry => entry.Kind == ActionKind.Run);
+
+        new ReminderStore(path).Mutate(data => data.Reminders = [reminder with { Prompt = "Replacement prompt" }]);
+        Assert.Equal("Original prompt", store.Reminder(reminder.Id)?.Prompt);
+        Assert.False(await store.Panels.InvokeTray(reminder, run));
+        Assert.Equal("Replacement prompt", store.Reminder(reminder.Id)?.Prompt);
+        Assert.Empty(fakes.Launches);
+
+        // The write path must also check the snapshot on its own file read under the lock.
+        Assert.False(store.Close([reminder.Id], ReminderStatus.Done, shown: [reminder]));
+        Assert.Equal(ReminderStatus.Scheduled, store.Reminder(reminder.Id)?.Status);
+    }
+
+    [Fact]
+    public void AReplacementWaitsAfterClosingTheSingleCardUnderThePointer()
+    {
+        using var store = Fixtures.GroupStore(new Clock(), count: 1);
+        store.Panels.Sync();
+        var first = store.Panels.View.Item!;
+        store.Panels.Hold(true, false, false);
+        store.Change(null, list => list.Add(new("9a000008", "Next reminder", store.Now, store.Now, "user")));
+        store.Panels.Sync();
+        Assert.Equal(first.ID, store.Panels.View.Item?.ID);
+        Assert.True(store.Panels.Dismiss(first));
+
+        store.Panels.Sync();
+        Assert.True(store.Panels.IsEmpty);
+        store.Panels.Hold(false, false, false);
+        Assert.Equal("9a000008", store.Panels.View.Item?.Reminder?.Id);
+    }
+
+    [Fact]
+    public void AGroupRowDoesNotAutoOpenUnderThePointer()
+    {
+        var clock = new Clock();
+        using var store = Fixtures.GroupStore(clock, count: 3);
+        store.Panels.Sync();
+        var first = store.Panels.View.Rows[0];
+        Assert.False(first.Expanded);
+        store.Panels.Hold(true, false, false);
+        clock.Now = clock.Now.Plus(90);
+        store.Panels.Hold(true, false, false);
+
+        Assert.True(store.Panels.View.Rows[0].Urgent);
+        Assert.False(store.Panels.View.Rows[0].Expanded);
+        store.Panels.ToggleRow(first.Item.ID);
+        Assert.True(store.Panels.View.Rows[0].Expanded);
+    }
+
+    [Fact]
+    public void ARealNoticeReplacesAPreviewAndThePageCanCloseAnotherPreview()
+    {
+        using var store = Fixtures.GroupStore(new Clock(), count: 1);
+        store.Panels.Sync();
+        store.Panels.ShowPreview(PopupCase.Due);
+        store.Panels.ShowNote("Made-up file problem", "Test.");
+        Assert.Equal(NoticeKind.Block, store.Panels.View.Item?.Kind);
+        Assert.Contains(store.Panels.View.Rows, row => row.Item.Kind == NoticeKind.Note);
+        store.Panels.ShowPreview(PopupCase.Due);
+        store.Panels.ClosePreview();
+        Assert.Equal(NoticeKind.Block, store.Panels.View.Item?.Kind);
     }
 
     private static (string? Symbol, ButtonDisplay Display) Face(CardContent card, ActionKind kind)

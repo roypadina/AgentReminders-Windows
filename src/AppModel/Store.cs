@@ -28,7 +28,6 @@ internal sealed partial class Store : IDisposable
     private readonly IWindows windows;
     private readonly ISecretStore secrets;
     private readonly ITimers timers;
-    private readonly Queue<Reminder> automaticQueue = new();
     private readonly HashSet<string> commandRuns = [];
     private readonly HashSet<string> launching = [];
     private readonly HashSet<string> skippedAutomatic = [];
@@ -59,6 +58,7 @@ internal sealed partial class Store : IDisposable
         this.secrets = secrets ?? NoApp.Shared;
         this.windows = windows ?? NoApp.Shared;
         this.timers = timers ?? NoApp.Shared;
+        injectedCalendar = calendar;
         Calendar = calendar ?? TimeZoneInfo.Local;
         Home = home ?? "";
         Binary = binary ?? "agent-reminders.exe";
@@ -76,7 +76,8 @@ internal sealed partial class Store : IDisposable
     internal Mode AppMode { get; }
     internal bool Foreign { get; }
     internal Prefs Prefs { get; }
-    internal TimeZoneInfo Calendar { get; }
+    private readonly TimeZoneInfo? injectedCalendar;
+    internal TimeZoneInfo Calendar { get; private set; }
     internal string Home { get; }
     internal string Binary { get; }
     internal DateTimeOffset CurrentTime => clock.Now;
@@ -97,21 +98,21 @@ internal sealed partial class Store : IDisposable
     internal string? FileProblem => File.Failure ?? (busyMisses >= 3 ? BusyMessage + "." : null);
     internal bool ChangesOff => File.Failure is not null;
     internal Task AutomaticDrain { get; private set; } = Task.CompletedTask;
-    internal string? BusyWith => automaticQueue.Count != 0 || activeAutomatic is not null ? "an automatic run is starting"
-        : commandRuns.Count != 0 ? "a command is running" : null;
+    internal string? BusyWith => pendingResults.Count != 0 ? "a run result is waiting to be saved"
+        : automaticQueue.Count != 0 ? "an automatic run is starting"
+        : commandRuns.Count != 0 ? "a command is running" : launching.Count != 0 ? "a session is starting" : null;
     internal string? CopiedForAgent { get; private set; }
     internal CopyFeedback? Feedback { get; private set; }
     internal string? UndoLine { get; private set; }
+    internal string? UndoRefusal { get; private set; }
     internal event Action? Changed;
     internal void NotifyChanged() => Changed?.Invoke();
     internal bool IsInstalled(Launcher value) => launcher.IsInstalled(value);
 
-    private Reminder? activeAutomatic;
-    internal bool RunningAutomatically(string id) => activeAutomatic?.Id == id || automaticQueue.Any(r => r.Id == id);
     internal Reminder? Reminder(string id) => Reminders.FirstOrDefault(r => r.Id == id);
     internal IEnumerable<Reminder> Due => Reminders.Where(r => r.State(Now) == ReminderState.Due).OrderBy(r => r.FireAt);
     internal IEnumerable<Reminder> Upcoming => Reminders.Where(r => r.Status == ReminderStatus.Scheduled && r.FireAt > Now).OrderBy(r => r.FireAt);
-    internal IEnumerable<Reminder> PanelDue => Due.Where(r => !RunningAutomatically(r.Id) &&
+    internal IEnumerable<Reminder> PanelDue => Due.Where(r => ResultPending(r.Id) || !RunningAutomatically(r.Id) &&
         (failures.ContainsKey(r.Id) || !r.SeenThisFire && (PopupPrefs.Shows(PopupPrefs.Kind.Due, r) || LateNote(r) is not null)));
 
     internal LaunchSettings Settings
@@ -137,14 +138,16 @@ internal sealed partial class Store : IDisposable
 
     internal JsonNode? Preference(string key) => preferences[key];
 
-    private bool ReadPreferences()
+    private static readonly TimeSpan TickWait = TimeSpan.FromMilliseconds(250);
+
+    private bool ReadPreferences(TimeSpan? wait = null)
     {
         var before = (Settings.NtfyServer, Settings.NtfyTopic);
-        try { preferences = Prefs.Snapshot(); }
+        try { preferences = Prefs.Snapshot(wait ?? TickWait, strict: true); }
         catch (Exception error) when (PreferenceProblem(error)) { return false; }
         if (before != (Settings.NtfyServer, Settings.NtfyTopic)) PhoneRevision++;
         if (AppMode == Mode.App && legacyPhoneServer is null) LoadPhoneSecrets();
-        return true;
+        return !preferences.TryGetPropertyValue(LaunchSettings.Key.AllowAutomaticRuns, out var flag) || Json.AsFlag(flag) is not null;
     }
 
     private static bool PreferenceProblem(Exception error) => error is IOException or UnauthorizedAccessException or TimeoutException;
@@ -153,9 +156,9 @@ internal sealed partial class Store : IDisposable
     {
         try
         {
-            Prefs.Set(key, value);
+            Prefs.Set(key, value, TimeSpan.FromSeconds(2));
             shownPreferenceFailure = null;
-            ReadPreferences();
+            ReadPreferences(TimeSpan.Zero);
             return true;
         }
         catch (Exception error) when (PreferenceProblem(error))
@@ -182,8 +185,8 @@ internal sealed partial class Store : IDisposable
         var scratch = !string.IsNullOrEmpty(env.GetValueOrDefault("AGENT_REMINDERS_STORE"));
         var foreign = scratch || !string.IsNullOrEmpty(env.GetValueOrDefault(AppHome.Variable));
         var demo = env.GetValueOrDefault(DemoVariable) == "1";
-        var path = demo && !scratch ? null : Paths.Data(env, "AGENT_REMINDERS_STORE", "reminders.json");
-        var store = make(new(path, lockWait: TimeSpan.FromSeconds(2)), demo ? Mode.Demo : Mode.App, foreign);
+        var path = demo ? null : Paths.Data(env, "AGENT_REMINDERS_STORE", "reminders.json");
+        var store = make(new(path, lockWait: TickWait), demo ? Mode.Demo : Mode.App, foreign);
         if (demo)
         {
             store.Change(null, list => { list.Clear(); list.AddRange(Fixtures.Reminders(store.Now, store.Calendar)); });
@@ -202,22 +205,42 @@ internal sealed partial class Store : IDisposable
         Tick();
     }
 
-    internal void Wake() => Tick();
+    internal void Wake()
+    {
+        if (injectedCalendar is null)
+        {
+            TimeZoneInfo.ClearCachedData();
+            Calendar = TimeZoneInfo.Local;
+        }
+        Tick();
+    }
     internal void RefreshPresentation() => Sync(handle: false);
 
     internal void Tick()
     {
         if (disposed) return;
         Now = clock.Now;
-        ReadPreferences();
         var loaded = Load(observe: started);
+        if (loaded)
+        {
+            RetryRunResults();
+            RecoverInterrupted();
+        }
         if (loaded && AppMode == Mode.App && Now.Since(lastPrune) > 86_400 &&
             (Reminders.All(r => r.Status == ReminderStatus.Scheduled || Now.Since(r.ClosedAt ?? Now) <= global::AgentReminders.Reminder.KeepClosed)
              || Change(null, list => global::AgentReminders.Reminder.Prune(list, Now), resync: false)))
+        {
             lastPrune = Now;
+            if (File.RunsDirectory is { } runs)
+                _ = Task.Run(() =>
+                {
+                    try { CommandRunner.RemoveOldLogs(runs, DateTimeOffset.UtcNow); }
+                    catch (Exception error) when (PreferenceProblem(error)) { }
+                });
+        }
         if (loaded && busyMutation && !Reminders.Any(r => r.NeedsHandling(Now) || r.NeedsRoll(Now, Calendar)))
             ClearBusy();
-        Sync(handle: loaded);
+        Sync(handle: loaded && File.Busy is null);
         if (started && AppMode == Mode.App) UsageTick?.Invoke();
     }
 
@@ -274,7 +297,7 @@ internal sealed partial class Store : IDisposable
         Commit(undo, list =>
         {
             body(list);
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar);
+            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id));
         }, resync);
 
     private bool Commit(string? undo, Action<List<Reminder>> body, bool resync)
@@ -304,20 +327,34 @@ internal sealed partial class Store : IDisposable
 
     private void RegisterUndo(Dictionary<string, Reminder?> records, string name)
     {
+        var expected = records.Keys.ToDictionary(id => id, id => OnDisk(Reminder(id)), StringComparer.Ordinal);
         revision++;
         UndoManager.Register(name, () =>
         {
             Dictionary<string, Reminder?>? opposite = null;
-            if (!Commit(null, list => opposite = global::AgentReminders.Reminder.Swap(list, records), resync: false))
+            if (!Commit(null, list =>
+            {
+                if (expected.Any(entry => list.FirstOrDefault(r => r.Id == entry.Key) != entry.Value)) return;
+                opposite = global::AgentReminders.Reminder.Swap(list, records, keepRunState: false);
+            }, resync: false))
             {
                 if (!ChangesOff) UndoManager.Retry();
                 Sync(handle: false);
                 return;
             }
             if (opposite is { Count: > 0 }) RegisterUndo(opposite, name);
+            else
+            {
+                UndoLine = null;
+                UndoRefusal = $"Could not {UndoManager.CurrentAction}: a reminder changed elsewhere.";
+                undoRevision = ++revision;
+                undoUntil = Now.Plus(10);
+            }
             Sync();
         });
     }
+
+    private Reminder? OnDisk(Reminder? r) => r is null || File.Path is null ? r : global::AgentReminders.Reminder.FromJson(r.ToJson());
 
     internal void Undo() => UndoManager.Undo();
     internal void Redo() => UndoManager.Redo();
@@ -332,28 +369,32 @@ internal sealed partial class Store : IDisposable
             if (started && File.Repaired)
             {
                 File.Repaired = false;
-                Panels.ShowNote("Reminders File Was Unreadable",
-                    "Agent Reminders moved it to reminders.broken.json beside it and started with an empty list.");
+                Panels.ShowNote("Reminders File Was Unreadable", File.RepairMessage ?? "Agent Reminders started with an empty list.");
             }
             if (started && ChangesOff) CheckFile();
-            if (started && handle && AppMode == Mode.App) HandleDue();
+            if (started && handle && AppMode == Mode.App)
+            {
+                handle = ReadPreferences();
+                if (handle) HandleDue();
+            }
             var ids = Due.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var id in failures.Keys.Where(id => !ids.Contains(id) && !launching.Contains(id) &&
                          Reminder(id)?.Status != ReminderStatus.Scheduled).ToArray()) failures.Remove(id);
             skippedAutomatic.IntersectWith(ids);
             Main.Prune(this);
             if (copyUntil <= Now) (CopiedForAgent, Feedback, copyUntil) = (null, null, null);
-            if (undoUntil <= Now || undoRevision != revision) (UndoLine, undoUntil) = (null, null);
+            if (undoUntil <= Now || undoRevision != revision) (UndoLine, UndoRefusal, undoUntil) = (null, null, null);
             if (started) Panels.Sync();
             var next = Reminders.Where(r => r.Status == ReminderStatus.Scheduled)
                 .SelectMany(r => new DateTimeOffset?[] { r.FireAt, r.Repeating?.Next(r.DueAt, r.FireAt, Calendar) })
                 .Append(PausedUntil).Where(at => at > Now).Min()?.Plus(0.5);
             next = new[] { next, copyUntil, undoUntil, Panels.NextChange }.Where(at => at > Now).Min();
-            timers.Next(next, next is null ? null : () => Sync());
+            timers.Next(next, next is null ? null : Tick);
         }
         finally { syncing = false; }
         Changed?.Invoke();
-        if (started && handle && !draining && automaticQueue.Count > 0 && File.Busy is null)
+        if (started && handle && !draining && automaticQueue.Count > 0 && pendingResults.Count == 0 &&
+            File.Busy is null)
             AutomaticDrain = DrainAutomatic();
     }
 
@@ -374,64 +415,6 @@ internal sealed partial class Store : IDisposable
         if (r.Status == ReminderStatus.Scheduled && skippedAutomatic.Contains(r.Id))
             parts.Add("Not run automatically: too many were missed at once");
         return parts.Count == 0 ? null : string.Join(" · ", parts);
-    }
-
-    private void HandleDue()
-    {
-        if (ChangesOff || !Reminders.Any(r => r.NeedsHandling(Now) || r.NeedsRoll(Now, Calendar))) return;
-        var at = File.Path is null ? Now : Now.WholeSecond();
-        (ValueList<string> Runs, ValueList<string> Skipped) plan = ([], []);
-        Reminder[] pending = [];
-        var allowed = AllowsAutomaticRuns;
-        if (!Change(null, list =>
-        {
-            pending = list.Where(r => r.NeedsHandling(at) || r.NeedsRoll(at, Calendar)).ToArray();
-            plan = global::AgentReminders.Reminder.HandleDue(list, at, allowed, calendar: Calendar);
-        }, resync: false)) return;
-
-        var runs = plan.Runs.Select(Reminder).OfType<Reminder>().Where(r => !WaitsForClick(r)).ToArray();
-        foreach (var old in pending)
-        {
-            failures.Remove(old.Id);
-            skippedAutomatic.Remove(old.Id);
-            if (Reminder(old.Id) is not { } r) continue;
-            if (old.DueAt != r.DueAt) Panels.EndReminder(old, EndedBy.Rule, Why.Replaced);
-            if (r.HandledAt == at && !runs.Contains(r)) Push(r, r.Status == ReminderStatus.Expired ? PhoneKind.Expired : PhoneKind.Due);
-        }
-        skippedAutomatic.UnionWith(plan.Skipped);
-        foreach (var r in runs) automaticQueue.Enqueue(r);
-    }
-
-    private async Task DrainAutomatic()
-    {
-        draining = true;
-        try
-        {
-            while (!disposed && automaticQueue.TryPeek(out var queued))
-            {
-                Now = clock.Now;
-                // A command may have edited or closed the record while it waited. Use the file, not the tray's copy.
-                if (!Load(observe: true))
-                {
-                    if (ChangesOff) automaticQueue.Clear();
-                    Sync(handle: false);
-                    break;
-                }
-                automaticQueue.Dequeue();
-                var current = Reminder(queued.Id);
-                if (!AllowsAutomaticRuns || current is not { Status: ReminderStatus.Scheduled } ||
-                    current.DueAt != queued.DueAt || current.FireAt != queued.FireAt ||
-                    !current.RunsAutomatically(current.AppliedRule) || WaitsForClick(current) || launching.Contains(queued.Id))
-                {
-                    Sync();
-                    continue;
-                }
-                activeAutomatic = current;
-                try { await RunCore(current, startNew: false, automatic: true); }
-                finally { activeAutomatic = null; Sync(); }
-            }
-        }
-        finally { draining = false; }
     }
 
     public void Dispose()

@@ -12,6 +12,7 @@ internal sealed class UndoStack
     private readonly List<(string Name, Action Run)> undo = [], redo = [];
     private bool undoing, redoing, retry;
 
+    internal string CurrentAction => redoing ? "redo" : "undo";
     internal bool CanUndo => undo.Count > 0;
     internal bool CanRedo => redo.Count > 0;
     /// <summary>"Undo Dismiss"; "Undo" when there is nothing.</summary>

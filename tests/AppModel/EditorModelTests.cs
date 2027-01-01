@@ -103,6 +103,21 @@ public sealed class EditorModelTests
     }
 
     [Fact]
+    public void ComingDueOrAnAgentsMarkIsNoChangeOfWhatTheEditorShows()
+    {
+        var clock = new Clock();
+        var file = new ReminderStore(null);
+        var r = new Reminder("ab000001", "Example", clock.Now.Plus(-60), clock.Now.Plus(-7200), "user") { Action = ReminderAction.New, Prompt = "First" };
+        file.Mutate(data => data.Reminders = [r]);
+        using var store = new ModelFakes().Store(file, clock);
+        var editor = new EditorModel(store, new(r.Id));
+        store.Change(null, list => list[0] = list[0] with { HandledAt = clock.Now, SeenAt = clock.Now, AgentBy = "agent", AgentNote = "on it" });
+        Assert.False(editor.SavedChanged);
+        store.Change(null, list => list[0] = list[0] with { Prompt = "Second" });
+        Assert.True(editor.SavedChanged);
+    }
+
+    [Fact]
     public async Task RunNowKeepsTheDraftReadOnlyUntilItFinishes()
     {
         var clock = new Clock();

@@ -38,7 +38,7 @@ function Assert-LiveHome([string]$LiveHome) {
     }
 }
 
-function Start-Checked([string]$Exe, [string[]]$Arguments, [string]$LiveHome) {
+function Start-Checked([string]$Exe, [string[]]$Arguments, [string]$LiveHome, [hashtable]$Variables) {
     $null = Assert-TestHome
     $start = [Diagnostics.ProcessStartInfo]::new($Exe)
     $start.WorkingDirectory = $scratch
@@ -55,6 +55,7 @@ function Start-Checked([string]$Exe, [string[]]$Arguments, [string]$LiveHome) {
         $start.Environment['HOME'] = $start.Environment['USERPROFILE'] = Join-Path $LiveHome 'home'
         $start.Environment['APPDATA'] = Join-Path $LiveHome 'appdata'
         $start.Environment['LOCALAPPDATA'] = Join-Path $LiveHome 'localappdata'
+        $start.Environment['DOTNET_CLI_HOME'] = Join-Path $LiveHome 'home'
         $start.Environment['CLAUDE_CONFIG_DIR'] = Join-Path $LiveHome 'claude'
         $start.Environment['CODEX_HOME'] = Join-Path $LiveHome 'codex'
         $start.Environment['NPM_CONFIG_USERCONFIG'] = Join-Path $LiveHome 'empty npm config'
@@ -64,6 +65,7 @@ function Start-Checked([string]$Exe, [string[]]$Arguments, [string]$LiveHome) {
         $start.Environment['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] = '1'
         $start.Environment['ANTHROPIC_BASE_URL'] = 'http://127.0.0.1:1'
     }
+    foreach ($name in $Variables.Keys) { $start.Environment[$name] = $Variables[$name] }
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $start.RedirectStandardError = $start.RedirectStandardInput = $true
     $start.StandardOutputEncoding = $start.StandardErrorEncoding = $utf8
@@ -71,20 +73,30 @@ function Start-Checked([string]$Exe, [string[]]$Arguments, [string]$LiveHome) {
     [Diagnostics.Process]::Start($start)
 }
 
-function Invoke-Checked([string]$Exe, [string[]]$Arguments, [int]$ExitCode = 0, [string]$LiveHome, [string]$InputLine) {
-    $process = Start-Checked $Exe $Arguments $LiveHome
+function Invoke-Checked([string]$Exe, [string[]]$Arguments, [int]$ExitCode = 0, [string]$LiveHome,
+                        [string]$InputLine, [hashtable]$Variables, [int]$TimeoutMs = 480000) {
+    $process = Start-Checked $Exe $Arguments $LiveHome $Variables
+    $deadline = [Threading.CancellationTokenSource]::new($TimeoutMs)
     try {
         $out = $process.StandardOutput.ReadToEndAsync()
         $err = $process.StandardError.ReadToEndAsync()
-        if ($InputLine) { $process.StandardInput.WriteLine($InputLine) }
+        if ($InputLine) { [void]$process.StandardInput.WriteLineAsync($InputLine).WaitAsync($deadline.Token).GetAwaiter().GetResult() }
         $process.StandardInput.Close()
-        if (!$process.WaitForExit(480000)) { $process.Kill($true); throw 'The test tool timed out.' }
+        $finished = $process.WaitForExitAsync()
+        [void][Threading.Tasks.Task]::WhenAll([Threading.Tasks.Task[]]@($finished, $out, $err)).WaitAsync($deadline.Token).GetAwaiter().GetResult()
         $answer = @{ Out = $out.GetAwaiter().GetResult(); Err = $err.GetAwaiter().GetResult() }
         if ($process.ExitCode -ne $ExitCode) {
             throw "$Exe returned $($process.ExitCode), expected ${ExitCode}.`n$($answer.Out)`n$($answer.Err)"
         }
         $answer
-    } finally { $process.Dispose() }
+    } catch [OperationCanceledException] {
+        try { if (!$process.HasExited) { $process.Kill($true) } }
+        catch [InvalidOperationException] { }
+        throw 'The test tool timed out.'
+    } finally {
+        $deadline.Dispose()
+        $process.Dispose()
+    }
 }
 
 function Find-GitBash {
@@ -181,16 +193,51 @@ function Test-Shell([string]$Shell, [string]$LiveHome) {
     Write-Output "ok: $Shell, prompt round trip, reminder actions, exit codes 0/1/2 and setup"
 }
 
+function Test-OutputDeadline([string]$LiveHome) {
+    # The parent exits immediately. Its child keeps the inherited output pipes open.
+    $parent = @'
+$start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.WorkingDirectory = $env:SystemRoot
+foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 10') { $start.ArgumentList.Add($arg) }
+[Diagnostics.Process]::Start($start).Dispose()
+[IO.File]::WriteAllText((Join-Path $PWD 'output-parent-returned'), '')
+'@
+    try {
+        $null = Invoke-Checked $shells['PowerShell 7'] @('-NoProfile', '-NonInteractive', '-Command', $parent) 0 $LiveHome -TimeoutMs 3000
+    } catch {
+        if ($_.Exception.Message -ne 'The test tool timed out.') { throw }
+        if (!(Test-Path -LiteralPath (Join-Path $LiveHome 'output-parent-returned'))) { throw 'The output probe parent did not finish before the deadline.' }
+        Write-Output 'ok: inherited output pipes respect the deadline'
+        return
+    }
+    throw 'Expected the inherited output pipes to time out after the parent exited.'
+}
+
 function Test-AgentDiscovery([string]$LiveHome) {
-    # The same pinned npm builds as the other Windows agent tests, in a local prefix.
-    $null = Invoke-Shell 'cmd' 'call npm.cmd install --prefix . --no-save --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0' 0 $LiveHome
-    $claude = Join-Path $LiveHome 'node_modules\@anthropic-ai\claude-code\bin\claude.exe'
-    $codex = Join-Path $LiveHome 'node_modules\@openai\codex\bin\codex.js'
+    # A private npm prefix with the same shim layout as a user's global install.
+    $null = Invoke-Shell 'cmd' 'call npm.cmd install --global --prefix npm --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0' 0 $LiveHome
+    $prefix = Join-Path $LiveHome 'npm'
+    $claude = Join-Path $prefix 'node_modules\@anthropic-ai\claude-code\bin\claude.exe'
+    $codex = Join-Path $prefix 'node_modules\@openai\codex\bin\codex.js'
     $claudeVersion = (Invoke-Checked $claude @('--version') 0 $LiveHome).Out
     $codexVersion = (Invoke-Checked $node @($codex, '--version') 0 $LiveHome).Out
     if ($claudeVersion -notmatch '^2\.1\.358\b' -or $codexVersion -notmatch '\b0\.180\.0\b') {
         throw 'Unexpected npm agent versions.'
     }
+
+    # The same executables and resume arguments must be selected through the app's launch planner.
+    $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\Core\Core.Tests.csproj'))
+    $null = Invoke-Checked $dotnet @('run', '--project', $project, '--', '--filter-method',
+        '*.PinnedNpmAgentLookupMatchesTheLaunchPlan', '--zero-tests-policy', 'strict') 0 $LiveHome -Variables @{
+        AGENT_REMINDERS_PINNED_NPM = $prefix
+        AGENT_REMINDERS_PINNED_NODE = $node
+        # No build helper may outlive this call: it would hold files in the made-up home.
+        MSBUILDDISABLENODEREUSE = '1'
+        UseSharedCompilation = 'false'
+    }
+    Write-Output 'ok: app launch planner finds the pinned agents and uses the expected arguments'
 
     # Initialize the CLI to list local slash commands. Never send a user turn.
     $request = '{"type":"control_request","request_id":"skills","request":{"subtype":"initialize"}}'
@@ -217,7 +264,7 @@ function Test-AgentDiscovery([string]$LiveHome) {
 }
 
 $fixture = Assert-TestHome
-$scratch = Join-Path $fixture "shell checks $([Guid]::NewGuid().ToString('N'))"
+$scratch = Join-Path $fixture "shell checks $([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 $published = Join-Path $scratch 'published app'
 $null = [IO.Directory]::CreateDirectory($scratch)
 try {
@@ -227,6 +274,7 @@ try {
     }
     $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
     $bash = Find-GitBash
+    $dotnet = (Get-Command dotnet.exe -CommandType Application | Select-Object -First 1).Source
     $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
     $npm = (Get-Command npm.cmd -CommandType Application | Select-Object -First 1).Source
     $publish = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\publish.ps1'))
@@ -248,6 +296,7 @@ try {
         }
         Test-Shell $shell $live
     }
+    Test-OutputDeadline $live
     Test-AgentDiscovery $live
 } finally {
     Remove-Item -LiteralPath $scratch -Force -Recurse

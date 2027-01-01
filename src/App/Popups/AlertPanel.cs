@@ -10,7 +10,7 @@ internal sealed class AlertPanel : ContentControl
 {
     private const double CardWidth = 420;
     private readonly Action<AlertItem, ActionButton> press;
-    private readonly Action<Guid> toggle, pin;
+    private readonly Action<AlertItem> toggle, pin;
     private readonly Action<AlertItem, ActionButton, FrameworkElement> menu;
     private PopupGroup? group;
     private bool pinned;
@@ -18,7 +18,7 @@ internal sealed class AlertPanel : ContentControl
 
     internal PopupView View { get; private set; } = PopupView.Empty;
 
-    internal AlertPanel(Action<AlertItem, ActionButton> press, Action<Guid> toggle, Action<Guid> pin,
+    internal AlertPanel(Action<AlertItem, ActionButton> press, Action<AlertItem> toggle, Action<AlertItem> pin,
         Action<AlertItem, ActionButton, FrameworkElement> menu)
     {
         (this.press, this.toggle, this.pin, this.menu) = (press, toggle, pin, menu);
@@ -37,6 +37,10 @@ internal sealed class AlertPanel : ContentControl
         room = area;
         Resize();
     }
+
+    internal IEnumerable<PopupRow> DrawnRows() => group?.DrawnRows() ?? [];
+
+    internal IEnumerable<PopupRow> VisibleRows() => group?.VisibleRows() ?? [];
 
     private void Resize()
     {
@@ -82,14 +86,14 @@ internal sealed class AlertPanel : ContentControl
         var closed = capsule && !view.Expanded;
         var close = PopupStyles.Close(item, card.Close, press);
         var keep = capsule
-            ? PopupStyles.Icon(keptOpen ? "\uE77A" : "\uE718", keptOpen ? "Unpin" : "Keep open", () => pin(item.ID))
+            ? PopupStyles.Icon(keptOpen ? "\uE77A" : "\uE718", keptOpen ? "Unpin" : "Keep open", () => pin(item))
             : null;
         var text = card.Headline ?? card.State;
         var state = text == card.State ? null : PopupStyles.State(card);
         var source = PD.Fill(PopupStyles.SourceLine(state), right: PD.H(4, keep, close));
         var title = string.IsNullOrEmpty(text) ? null : PopupStyles.Title(text, closed ? 2 : 0);
         var surface = capsule ? Capsule() : Hairline();
-        if (closed) surface.MouseLeftButtonUp += (_, _) => pin(item.ID);
+        if (closed) surface.MouseLeftButtonUp += (_, _) => pin(item);
         surface.Tag = item.ID;
         return surface;
 
@@ -97,7 +101,7 @@ internal sealed class AlertPanel : ContentControl
         {
             FrameworkElement headline = new Border();
             if (title is not null)
-                headline = new PDButton("", () => pin(item.ID), "Keep open", PDButtonKind.Plain)
+                headline = new PDButton("", () => pin(item), "Keep open", PDButtonKind.Plain)
                 {
                     Content = title, Focusable = false, Height = double.NaN, Padding = new Thickness(0),
                     HorizontalContentAlignment = HorizontalAlignment.Stretch,
