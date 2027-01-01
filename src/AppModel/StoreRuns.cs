@@ -40,22 +40,36 @@ internal sealed partial class Store
                     Sync(handle: false);
                     return null;
                 }
-                DropTurns(id);
-                return RunCore(r, startNew, automatic: null);
+                return RunByHand(r, startNew);
             }
             // A click can reach a due card before a refused handling pass has been retried.
             if (HandleManualFire(r, shown, kind) is { Status: ReminderStatus.Scheduled } ready &&
                 (shown is null || NotificationContent.Matches(shown, ready, kind)))
-            {
-                DropTurns(id);
-                return RunCore(ready, startNew, automatic: null);
-            }
+                return RunByHand(ready, startNew);
             Sync(handle: false);
             return null;
         }
         failures[id] = new("The demo never starts a session.");
         Sync(handle: false);
         return null;
+    }
+
+    private Task<string?>? RunByHand(Reminder r, bool startNew)
+    {
+        DropTurns(r.Id);
+        var runID = Guid.NewGuid().ToString("D");
+        try
+        {
+            // Marked on disk before it starts: if the app ends meanwhile, its planned time must not run again by itself.
+            if (r.Auto && ClaimPath(r) is { } path) Files.Claim(path, System.Text.Encoding.UTF8.GetBytes(runID));
+        }
+        catch (Exception error) when (PreferenceProblem(error))
+        {
+            Panels.ShowNote("Nothing Changed", error.Message);
+            Sync(handle: false);
+            return null;
+        }
+        return RunCore(r, startNew, automatic: null, runID: runID);
     }
 
     private Reminder? HandleManualFire(Reminder shown, Reminder? pressed, ActionKind kind)
@@ -106,10 +120,11 @@ internal sealed partial class Store
             ? "This reminder ran, but its result could not be saved. Agent Reminders will try saving it again."
             : "The result could not be saved. Agent Reminders will try saving it again.";
 
-    private async Task<string?> RunCore(Reminder notice, bool startNew, AutomaticClaim? automatic, Action? confirm = null)
+    private async Task<string?> RunCore(Reminder notice, bool startNew, AutomaticClaim? automatic, Action? confirm = null, string? runID = null)
     {
         var id = notice.Id;
         var r = notice.Effective;
+        runID ??= automatic?.RunID;
         string? unavailable = null;
         if (startNew && failures.GetValueOrDefault(id)?.Error is { OffersNewSession: true } fallback)
         {
@@ -127,7 +142,7 @@ internal sealed partial class Store
         var newSession = r.Action == ReminderAction.New && r.Agent == AgentKind.Claude && settings.Launcher != Launcher.Vscode
             ? Guid.NewGuid().ToString("D") : null;
         var session = r.Action == ReminderAction.Resume ? r.SessionID : newSession;
-        var request = new LaunchRequest(settings, automatic is not null, unavailable, newSession, automatic?.RunID, confirm);
+        var request = new LaunchRequest(settings, automatic is not null, unavailable, newSession, runID, confirm);
         string? failure = null, log = null, warning = null;
         LaunchError? planError = null;
         int? status = null;
@@ -156,8 +171,8 @@ internal sealed partial class Store
                 }
                 var ran = await commands.Run(plan.Command, plan.Cwd, log, () =>
                 {
-                    if (automatic is null || File.RunsDirectory is not { } runs) return;
-                    try { Files.Claim(AgentRun.StartedPath(runs, automatic.RunID)); }
+                    if (runID is null || File.RunsDirectory is not { } runs) return;
+                    try { Files.Claim(AgentRun.StartedPath(runs, runID)); }
                     catch (Exception error) when (PreferenceProblem(error)) { }
                 });
                 (status, warning) = (ran.Status, ran.OutputWarning);
@@ -237,6 +252,9 @@ internal sealed partial class Store
             if (!SameFire(current, notice) || !SameAction(current, notice))
             {
                 changedAction = true;
+                // One run for one planned time: what was edited into it meanwhile waits for a click.
+                if ((failure is null || status is not null) && current.Status == ReminderStatus.Scheduled && SameFire(current, notice) &&
+                    !(current.HandledAt >= current.FireAt)) list[i] = current with { HandledAt = current.FireAt };
                 return;
             }
             stillScheduled = current.Status == ReminderStatus.Scheduled;

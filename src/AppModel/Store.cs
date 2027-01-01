@@ -344,6 +344,7 @@ internal sealed partial class Store : IDisposable
         UndoManager.Register(name, () =>
         {
             Dictionary<string, Reminder?>? opposite = null;
+            var ranAlready = new List<string>();
             if (!Commit(null, list =>
             {
                 if (expected.Any(entry => !Unchanged(list.FirstOrDefault(r => r.Id == entry.Key), entry.Value, records[entry.Key]))) return;
@@ -357,7 +358,7 @@ internal sealed partial class Store : IDisposable
                             HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
                             AgentBy = current.AgentBy, AgentNote = current.AgentNote,
                         };
-                    list[i] = BroughtBack(list[i], current);
+                    list[i] = BroughtBack(list[i], current, ranAlready);
                 }
             }, resync: false))
             {
@@ -365,6 +366,7 @@ internal sealed partial class Store : IDisposable
                 Sync(handle: false);
                 return;
             }
+            ranAlready.ForEach(DropTurns);
             if (opposite is { Count: > 0 }) RegisterUndo(opposite, name);
             else
             {
@@ -387,15 +389,19 @@ internal sealed partial class Store : IDisposable
         };
 
     /// <summary>Undo and Redo start nothing: a planned time that came due meanwhile, or had a run before, comes back for a click.</summary>
-    private Reminder BroughtBack(Reminder r, Reminder? current)
+    private Reminder BroughtBack(Reminder r, Reminder? current, List<string> ranAlready)
     {
         bool Same(Reminder? other) => other is not null && SameFire(other, r) && SameAction(other, r);
-        if (r.Status != ReminderStatus.Scheduled || WaitingForTurn(r) || Same(running.GetValueOrDefault(r.Id)) ||
-            current?.Status == ReminderStatus.Scheduled && Same(current)) return r; // its turn, its own run, or only its words changed
+        bool Ran() => ran.Contains((r.Id, r.DueAt)) || running.GetValueOrDefault(r.Id)?.DueAt == r.DueAt;
+        if (r.Status != ReminderStatus.Scheduled || Same(running.GetValueOrDefault(r.Id)) ||
+            current?.Status == ReminderStatus.Scheduled && Same(current) || WaitingForTurn(r) && !Ran()) return r; // its own run, only its words changed, or its turn
         var at = File.Path is null ? Now : Now.WholeSecond();
         if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
-        if (ran.Contains((r.Id, r.DueAt)) || running.GetValueOrDefault(r.Id)?.DueAt == r.DueAt)
+        if (Ran())
+        {
+            ranAlready.Add(r.Id);
             return r.HandledAt >= r.FireAt ? r : r with { HandledAt = r.FireAt };
+        }
         return r.NeedsHandling(at) && r.HandlingAt(at.Since(r.FireAt), allowed: true) == global::AgentReminders.Reminder.Handling.Run
             ? r with { HandledAt = at } : r;
     }
@@ -476,7 +482,7 @@ internal sealed partial class Store : IDisposable
     public void Dispose()
     {
         disposed = true;
-        ReleaseTimes(setAside);
+        ReleaseTimes(setAside.Where(old => Reminder(old.Id) is not { Status: ReminderStatus.Scheduled } r || r.DueAt != old.DueAt));
         watch?.Dispose();
         timers.Tick(TimeSpan.FromSeconds(30), null);
         timers.Next(null, null);

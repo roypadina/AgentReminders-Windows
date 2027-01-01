@@ -175,7 +175,7 @@ internal sealed partial class Store
             return;
         }
         foreach (var run in claimed) automaticQueue.Enqueue(run);
-        var cutOff = new List<string>();
+        var cutOff = new List<Reminder>();
         foreach (var old in pending)
         {
             var next = Reminder(old.Id);
@@ -186,19 +186,16 @@ internal sealed partial class Store
             if (old.DueAt != r.DueAt)
             {
                 Panels.EndReminder(old, EndedBy.Rule, Why.Replaced);
-                if (interrupted.Remove(r.Id, out var cut))
-                {
-                    ReleaseTimes(cut);
-                    cutOff.Add(r.Title);
-                }
+                if (interrupted.Remove(r.Id, out var cut)) cutOff.Add(cut);
             }
             // The phone's topic is one of the settings: unreadable, it may be one the user has removed.
             if (readable && r.HandledAt == at && !WaitingForTurn(r))
                 Push(r, r.Status == ReminderStatus.Expired ? PhoneKind.Expired : PhoneKind.Due);
         }
+        ReleaseTimes(cutOff);
         if (cutOff.Count != 0)
             Panels.ShowNote(cutOff.Count == 1 ? "Earlier run was interrupted" : "Earlier runs were interrupted",
-                "Agent Reminders closed before these ended. Their next time has come: " + string.Join(", ", cutOff));
+                "Agent Reminders closed before these ended. Their next time has come: " + string.Join(", ", cutOff.Select(r => r.Title)));
         skippedAutomatic.UnionWith(plan.Skipped);
         if (plan.Runs.Count > claimed.Count) RecoverInterrupted(); // says why it did not run
     }

@@ -272,8 +272,9 @@ internal sealed class EditorModel
         remoteFolders.Clear(); // an answer from before may no longer hold
         asked = null;
         saving = true;
-        try { return SaveChecked(); }
+        try { _ = Problems; }
         finally { saving = false; }
+        return SaveChecked();
     }
 
     private bool SaveChecked()
