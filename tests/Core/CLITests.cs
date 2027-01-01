@@ -65,6 +65,95 @@ public sealed partial class CLITests : IDisposable
             SessionID = action == ReminderAction.Resume ? SessionA : null,
         };
 
+    [Theory]
+    [InlineData("readable")]
+    [InlineData("blocked")]
+    [InlineData("invalid JSON")]
+    public void SavedChangesUseOneSettingsReadBeforeMutation(string state)
+    {
+        var reads = 0;
+        var settingsPath = state switch
+        {
+            "blocked" => home.Folder("settings.json"),
+            "invalid JSON" => home.Write("broken", "settings.json"),
+            _ => home.Write("""{"ntfyTopic":"sample"}""", "settings.json"),
+        };
+        void Check(string[] args, string? before, string? after, string? id = null)
+        {
+            var calls = reads;
+            var result = CLI.Run(args, store, env, T0, settings: () =>
+            {
+                reads++;
+                Assert.Equal(before, store.Load().Reminders.SingleOrDefault()?.Title);
+                return LaunchSettings.CliSnapshot(settingsPath);
+            }, currentDirectory: other);
+            Assert.Equal(0, result.Status);
+            Assert.Empty(result.Error);
+            var item = Object(result.Output);
+            Assert.Equal(calls + 1, reads);
+            Assert.NotEmpty(Get(item, "id"));
+            if (id is not null) Assert.Equal(id, Get(item, "id"));
+            Assert.Equal(after, store.Load().Reminders.SingleOrDefault()?.Title);
+            if (state != "readable") Assert.False(item.ContainsKey("sends_to_phone"));
+            else Assert.True(Flag(item, "sends_to_phone"));
+        }
+
+        Check(["add", "--title", "Added", "--in", "1h", "--push", "on", "--json"], null, "Added");
+        var id = Assert.Single(store.Load().Reminders).Id;
+        Check(["edit", id, "--title", "Edited", "--json"], "Added", "Edited", id);
+        Check(["rm", id, "--json"], "Edited", null, id);
+    }
+
+    [Fact]
+    public void EditReadsPromptBeforeLockAndRechecksTheReminder()
+    {
+        var path = home.Write("", "reminders.json");
+        store = new(path, lockWait: TimeSpan.Zero);
+        var id = Add("--new-session", "--prompt", "old");
+        var result = CLI.Run(["edit", id, "--prompt-file", "-"], store, env, T0, stdin: () =>
+        {
+            using var held = Files.TryLock(home["reminders.lock"], TimeSpan.Zero);
+            Assert.NotNull(held);
+            Files.Write(path, ReminderStore.Encode(new()));
+            return Encoding.UTF8.GetBytes("new");
+        }, currentDirectory: other);
+
+        Assert.Equal(1, result.Status);
+        Assert.Contains(id, result.Error);
+        Assert.Empty(store.Load().Reminders);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CommandInputNormalizesCrLfAndRefusesLoneCarriageReturns(bool fromFile)
+    {
+        (string Output, string Error, int Status) AddCommand(string text)
+        {
+            var bytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(text)).ToArray();
+            var path = fromFile ? home.Write(bytes, "command.txt") : text;
+            return Run("add", "--title", "Sample", "--in", "1h", fromFile ? "--run-file" : "--run", path);
+        }
+
+        Assert.Equal(0, AddCommand("echo one\r\necho two\r\n").Status);
+        Assert.Equal("echo one\necho two\n", Assert.Single(store.Load().Reminders).Command);
+        Assert.Equal(2, AddCommand("echo one\recho two").Status);
+        Assert.Single(store.Load().Reminders);
+    }
+
+    [Fact]
+    public void CommandLengthAndLateRulesUseNormalizedLineEndings()
+    {
+        var command = "echo " + new string('a', Reminder.CommandMaxBytes - 7) + "\r\n\r\n";
+        var bytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(command)).ToArray();
+        var path = home.Write(bytes, "command.txt");
+        Assert.Equal(0, Run("add", "--title", "Exact limit", "--in", "1h", "--run-file", path).Status);
+        Assert.Equal(Reminder.CommandMaxBytes, Encoding.UTF8.GetByteCount(Assert.Single(store.Load().Reminders).Command));
+        Assert.Equal(0, Run("add", "--title", "Late", "--in", "1h", "--if-late", "1h", "command=echo one\r\necho two").Status);
+        Assert.Equal("echo one\necho two", Assert.Single(store.Load().Reminders.Single(r => r.Title == "Late").LateRules).Text);
+        Assert.Equal(2, Run("add", "--title", "Late", "--in", "1h", "--if-late", "1h", "command=echo one\recho two").Status);
+    }
+
     [Fact]
     public void HelpOnlyAsTheCommandOrRightAfterIt()
     {

@@ -339,7 +339,7 @@ internal sealed class MainView : DockPanel
         MainFilter.Done => AppLook.Glyph("checkmark.circle"),
         MainFilter.Dismissed => AppLook.Glyph("xmark.circle"),
         MainFilter.Expired => AppLook.Glyph("hourglass"),
-        _ => PDGlyph.Inbox,
+        _ => AppLook.Glyph("rectangle.stack"),
     };
 
     private static DataTemplate Template(Func<object, FrameworkElement> draw)

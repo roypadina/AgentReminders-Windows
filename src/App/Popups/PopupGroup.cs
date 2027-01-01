@@ -31,8 +31,7 @@ internal sealed class PopupGroup : Decorator
             Content = rows, Focusable = false, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
-        // The count may wrap at narrow widths. Reserve both lines so changing it
-        // cannot move a row while the pointer is still over the block.
+        // The kit's height, fixed: a changed count moves no row under the pointer.
         header.Height = 43;
         var bottom = PD.Fill(more, right: footer).Margin(0, 8);
         var surface = PopupStyles.Surface(PD.Fill(scroll, top: header, bottom: bottom),
@@ -48,10 +47,11 @@ internal sealed class PopupGroup : Decorator
         if (card != headerContent || rowMain != rowHasMainAction)
         {
             (headerContent, rowHasMainAction) = (card, rowMain);
-            var count = PD.Fill(PopupStyles.Title(card.State, 2),
-                left: PD.Icon(AppLook.Glyph(card.Symbol), 12, PDColor.RoleInk(PopupStyles.Role(card.Tone))).Margin(0, 0, 5));
-            header.Child = PD.Fill(count,
-                left: PD.H(6, PopupStyles.Source(), PopupStyles.Dot()).Margin(0, 0, 7),
+            // Without room for both, the app's name is cut, never the count.
+            var top = PD.Fill(PopupStyles.Source(), right: PD.H(6, PopupStyles.Dot(),
+                PD.Icon(AppLook.Glyph(card.Symbol), 12, PDColor.RoleInk(PopupStyles.Role(card.Tone))), PopupStyles.Title(card.State, 1)).Margin(6));
+            top.HorizontalAlignment = HorizontalAlignment.Left;
+            header.Child = PD.Fill(top,
                 right: card.Close is { } close ? PopupStyles.Button(close, () => press(item, close)).Margin(6) : null);
             header.Margin = new Thickness(0, 0, 0, 8);
             if (card.Primary is { } open)

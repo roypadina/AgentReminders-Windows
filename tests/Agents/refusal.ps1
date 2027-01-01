@@ -14,16 +14,25 @@ function Expect-Refusal([string]$Script, [hashtable]$Variables, [string]$Reason)
     foreach ($name in $Variables.Keys) { $start.Environment[$name] = $Variables[$name] }
     foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', $Script) { $start.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($start)
+    $deadline = [Threading.CancellationTokenSource]::new(30000)
     try {
         $out = $process.StandardOutput.ReadToEndAsync()
         $err = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(30000)) { $process.Kill($true); throw 'The refusal test timed out.' }
+        $finished = $process.WaitForExitAsync()
+        [void][Threading.Tasks.Task]::WhenAll([Threading.Tasks.Task[]]@($finished, $out, $err)).WaitAsync($deadline.Token).GetAwaiter().GetResult()
         $answer = $out.Result + $err.Result
         if ($process.ExitCode -eq 0 -or $answer -notmatch "(?s)REFUSED:.*$Reason") {
             throw "Expected refusal about '$Reason', got exit $($process.ExitCode): $answer"
         }
         Write-Output "ok: refuses $Reason"
-    } finally { $process.Dispose() }
+    } catch [OperationCanceledException] {
+        try { if (!$process.HasExited) { $process.Kill($true) } }
+        catch [InvalidOperationException] { }
+        throw 'The refusal test timed out.'
+    } finally {
+        $deadline.Dispose()
+        $process.Dispose()
+    }
 }
 
 $null = [IO.Directory]::CreateDirectory($scratch)

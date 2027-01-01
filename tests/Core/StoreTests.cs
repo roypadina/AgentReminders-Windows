@@ -107,18 +107,42 @@ public sealed class StoreTests
     }
 
     [Fact]
-    public void UnreadableFileWithRepairIsMovedAside()
+    public void RepairKeepsEveryBrokenCopy()
     {
         using var dir = new TestFolder();
-        var path = dir.Write("not json", "reminders.json");
-        dir.Write("previous broken file", "reminders.broken.json");
+        var path = dir["reminders.json"];
         var app = new ReminderStore(path);
-        Assert.Equal(new ReminderFile(), app.Load());
-        Assert.True(app.Repaired);
-        Assert.Null(app.Failure);
-        Assert.Equal("not json", dir.Text("reminders.broken.json"));
+        for (var i = 0; i < 3; i++)
+        {
+            File.WriteAllText(path, $"bad file {i}");
+            Assert.Equal(new ReminderFile(), app.Load());
+            Assert.True(app.Repaired);
+            Assert.Null(app.Failure);
+            Assert.NotNull(app.RepairedName);
+            Assert.Contains(app.RepairedName, app.RepairMessage);
+            Assert.Equal($"bad file {i}", dir.Text(app.RepairedName));
+        }
+        Assert.Equal("bad file 0", dir.Text("reminders.broken.json"));
+        Assert.Equal(new[] { "bad file 0", "bad file 1", "bad file 2" },
+            Directory.GetFiles(dir.Path, "reminders.broken*.json").Select(File.ReadAllText).Order(StringComparer.Ordinal));
         Add(app, Sample());
         Assert.Single(new ReminderStore(path).Load().Reminders);
+    }
+
+    [Theory]
+    [InlineData("""{"version":2,"future":1e400}""")]
+    [InlineData("""{"future":[1e400,{"version":1}],"version":2.0}""")]
+    [InlineData("""{"version":2,"reminders":[""")]
+    public void NewerVersionIsCheckedBeforeDecodingOtherFields(string json)
+    {
+        using var dir = new TestFolder();
+        var path = dir.Write(json, "reminders.json");
+        var app = new ReminderStore(path);
+        Assert.Empty(app.Load().Reminders);
+        Assert.Contains("newer version", app.Failure);
+        Assert.False(app.Repaired);
+        Assert.Equal(json, File.ReadAllText(path));
+        Assert.Empty(Directory.GetFiles(dir.Path, "*.broken*.json"));
     }
 
     [Fact]

@@ -70,6 +70,35 @@ public sealed class TerminalLauncherTests : IDisposable
         Assert.Equal(1, AgentRun.Run(plan.RunID, false, Runs, test.Env()));
     }
 
+    [Theory]
+    [InlineData(0, 127, 0, true)]
+    [InlineData(1, 7, 1, true)]
+    [InlineData(3, 9, 1, true)]
+    [InlineData(0, 0, 0, false)]
+    [InlineData(1, 127, 3, false)]
+    public async Task EarlyAgentExitRecordDeterminesLaunchResult(int choice, int status, int seconds, bool failed)
+    {
+        FakeProgram("wt.exe");
+        var custom = CommandLine.Join([AgentRunTests.FakeAgent]) + " agent-run " + LaunchPlannerTests.NewId + " {script}";
+        var plan = Plan((Launcher)choice, custom);
+        var launcher = new TerminalLauncher(Runs, AgentRunTests.FakeAgent)
+        {
+            Limit = TimeSpan.FromSeconds(5),
+            UserEnvironment = () => test.Env(("FAKE_CLAUDE", test.Folder("observed")), ("PATH", test["bin"])),
+        };
+        var pending = launcher.Launch(plan);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!File.Exists(AgentRun.RecordPath(Runs, plan.RunID)) && clock.Elapsed < TimeSpan.FromSeconds(3))
+            await Task.Delay(20);
+        Assert.True(File.Exists(AgentRun.RecordPath(Runs, plan.RunID)));
+        Files.Claim(AgentRun.StartedPath(Runs, plan.RunID));
+        await Task.Delay(150);
+        Files.Write(AgentRun.ExitPath(Runs, plan.RunID), System.Text.Encoding.UTF8.GetBytes(FormattableString.Invariant($"{status} {seconds}\n")));
+        var result = await pending;
+        if (failed) Assert.Contains($"status {status}", result.Error);
+        else Assert.Null(result.Error);
+    }
+
     [Fact]
     public async Task AFailedAgentStartIsReportedFromItsErrorFile()
     {

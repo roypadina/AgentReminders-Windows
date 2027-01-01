@@ -28,7 +28,7 @@ internal sealed class StatusPanel : DockPanel
         if (expanded is not null) model.Toggle(expanded);
         SetDock(footer, Dock.Bottom);
         Children.Add(footer);
-        Children.Add(list = new PDPanelList(rows.Margin(12, 0, 12, 9)));
+        Children.Add(list = new PDPanelList(rows.Margin(12, 10, 12, 9)));
         Refresh();
         Loaded += (_, _) => { store.Changed += Refresh; Refresh(); };
         Unloaded += (_, _) => store.Changed -= Refresh;
