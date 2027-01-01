@@ -34,7 +34,7 @@ public sealed class MainWindowPictures
             }
 
             using var home = new TestFolder();
-            using var broken = new Store(new ReminderStore(home.Write("{", "reminders.json"), repair: false), Store.Mode.Fixture, foreign: false, clock: new Clock());
+            using var broken = new Store(new ReminderStore(home.Write("{", "reminders.json"), repair: false), Store.Mode.Fixture, false, clock: new Clock());
             broken.Tick();
             Assert.True(broken.ChangesOff);
             WpfHost.Save("main-window-file-problem", () => MainPicture(broken), 740, 500);

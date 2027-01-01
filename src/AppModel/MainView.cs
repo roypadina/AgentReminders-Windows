@@ -131,7 +131,7 @@ internal sealed class MainView
     {
         var state = r.State(store.Now);
         var failed = store.Failures.ContainsKey(r.Id) && state == ReminderState.Due;
-        var pills = new Pill?[] { failed ? Look.Failed(r.Effective) : showState && state == ReminderState.Due ? new("Due", Tone.Turn) : null,
+        var pills = new Pill?[] { failed ? Look.Failed(r.Effective) : showState && state == ReminderState.Due ? new("Due", Tone.Turn, Symbol: "bell.badge") : null,
             Look.AgentPill(r) }.OfType<Pill>().ToValueList();
         return new(r.Id, r.Title, Look.ActionLabel(r), state == ReminderState.Snoozed ? "moon.zzz" : Look.Symbol(r),
             Look.Role(state, failed), Remind.Label(r.Status == ReminderStatus.Scheduled ? r.FireAt : r.ClosedAt ?? r.FireAt, store.Now, store.Calendar),

@@ -29,9 +29,9 @@ internal sealed class SettingsViews
         phone = new(store);
         Root = new PDSettings([
             new("General", PDGlyph.Gear, General),
-            new("Pop-ups", PDGlyph.Bell, Popups),
+            new("Pop-ups", AppLook.Glyph("rectangle.stack"), Popups),
             new("Sessions", AppLook.Glyph("terminal"), Sessions),
-            new("Agents", AppLook.Glyph("bolt.fill"), Agents),
+            new("Agents", AppLook.Glyph("sparkles"), Agents),
             new("Phone", AppLook.Glyph("iphone"), Phone),
         ], SettingsPages.Title(initial));
     }
@@ -114,7 +114,7 @@ internal sealed class SettingsViews
             grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
             Put(Text(setting.Label, PDFont.Body, wrap: true), row, 0);
             var all = new CheckBox { IsChecked = setting.All, VerticalAlignment = VerticalAlignment.Center }.Named($"{setting.Label}, All agents");
-            all.SetResourceReference(FrameworkElement.StyleProperty, typeof(CheckBox));
+            all.SetResourceReference(FrameworkElement.StyleProperty, "PD.Switch");
             all.Click += (_, _) => Set(null, all.IsChecked);
             Put(all, row, 1);
             AddAgent(AgentKind.Claude, setting.Claude, 2);
@@ -151,24 +151,25 @@ internal sealed class SettingsViews
             custom.Problem = data.CustomProblem ?? "";
             custom.IsEnabled = data.CanSetCommands;
         }
-        var claude = TextSetting("Claude command", prefs.ClaudeCommand, ClaudeCommand, "", data.CommandCaption, mono: true);
-        var codex = TextSetting("Codex command", prefs.CodexCommand, CodexCommand, "", data.CommandCaption, mono: true);
+        var claude = TextSetting("Claude command", prefs.ClaudeCommand, ClaudeCommand, "claude", mono: true);
+        var codex = TextSetting("Codex command", prefs.CodexCommand, CodexCommand, "codex", mono: true);
         claude.IsEnabled = codex.IsEnabled = data.CanSetCommands;
 
-        var done = new PDEditor("When done", prefs.CloseInstruction, _ => { }, height: 76, code: false) { IsEnabled = data.CanSetCommands };
+        var done = new PDEditor("When done", prefs.CloseInstruction, _ => { }, height: 76, code: false, hint: "Built-in text") { IsEnabled = data.CanSetCommands };
         var lastClose = prefs.CloseInstruction;
         done.Unloaded += (_, _) => SaveClose();
         done.LostKeyboardFocus += (_, _) => SaveClose();
 
         return new PDPane(
-            new PDGroup("", picker, custom),
-            new PDGroup("", data.FocusCaption, null, data.ShowFocus
-                ? new PDPicker<OpenFocus>("When you click", data.FocusChoices.Select(value => (value, value.Title())), prefs.ClickFocus,
-                    value => store.SetPreference(ClickFocus, value.Raw())) : null,
-                data.ShowFocus ? new PDPicker<OpenFocus>("Automatic runs", data.FocusChoices.Select(value => (value, value.Title())), prefs.AutoFocus,
-                    value => store.SetPreference(AutoFocus, value.Raw())) : null),
-            new PDGroup("", claude, codex, new PDBlock(V(6, Text("When done", PDFont.Body),
-                Text(data.CloseCaption, PDFont.Meta, PDColor.SecondaryInk, wrap: true), done))));
+            new PDGroup("", picker, custom, data.ShowFocus ? null
+                : new PDBlock(Text(data.FocusCaption, PDFont.Meta, PDColor.SecondaryInk, wrap: true))),
+            data.ShowFocus ? new PDGroup("Showing the session", data.FocusCaption, null,
+                new PDPicker<OpenFocus>("When you click", data.FocusChoices.Select(value => (value, value.Title())), prefs.ClickFocus,
+                    value => store.SetPreference(ClickFocus, value.Raw())),
+                new PDPicker<OpenFocus>("Automatic runs", data.FocusChoices.Select(value => (value, value.Title())), prefs.AutoFocus,
+                    value => store.SetPreference(AutoFocus, value.Raw()))) : null,
+            new PDGroup("", data.CommandCaption, null, claude, codex),
+            new PDGroup("", data.CloseCaption, null, new PDBlock(V(6, Text("When done", PDFont.Body), done))));
 
         void SaveClose()
         {
@@ -182,7 +183,8 @@ internal sealed class SettingsViews
         var status = Text("", PDFont.Caption, wrap: true);
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var test = Button("Send Test Notification", async () => await phone.SendTest(), "Send one test push to this topic");
-        var result = new PDBlock(new PDFlow(8, test, status));
+        var resultIcon = new Border { Visibility = Visibility.Collapsed };
+        var result = new PDBlock(new PDFlow(8, test, Fill(status, left: resultIcon)));
         result.Loaded += (_, _) => { store.Changed += Update; Update(); };
         result.Unloaded += (_, _) => store.Changed -= Update;
         Update();
@@ -198,6 +200,10 @@ internal sealed class SettingsViews
             var state = phone.TestButton;
             test.IsEnabled = state.Enabled;
             var words = state.Busy ? "Sending…" : state.Result ?? "";
+            resultIcon.Visibility = state.Succeeded.HasValue ? Visibility.Visible : Visibility.Collapsed;
+            if (state.Succeeded is { } sent)
+                resultIcon.Child = Icon(sent ? PDGlyph.Check : PDGlyph.Warning, 14,
+                    PDColor.RoleInk(sent ? PDRole.Ready : PDRole.Fix)).Margin(0, 0, 6);
             if (status.Text != words)
             {
                 status.Text = words;
@@ -254,13 +260,16 @@ internal sealed class SettingsViews
             copiedSetup = true;
             setup.Label("Copied");
         };
+        var automaticRuns = ReminderEditor.Toggle("Allow automatic runs", "bolt.fill", store.AllowsAutomaticRuns,
+            on => store.SetPreference(AllowAutomaticRuns, on));
+        automaticRuns.IsEnabled = !store.Foreign;
         refreshAgents = ReadStatus;
         ReadStatus();
         return new PDPane(statusGroup,
             new PDGroup("", "Agents add reminders with the `agent-reminders` command.", null,
                 new PDBlock(new PDFlow(8, setup, Button("Show Agent Guide", host.ShowAgentGuide, "What agents read about agent-reminders")))),
             new PDGroup("Automatic runs", "A reminder set to run automatically resumes its session, starts one or runs its shell command by itself when it is due, and shows that it ran. Off: it waits for your click, like every other reminder. Agents can set reminders to run automatically, but no agent-reminders command turns this on.", null,
-                new PDToggle("Allow automatic runs", store.AllowsAutomaticRuns, on => store.SetPreference(AllowAutomaticRuns, on)) { IsEnabled = !store.Foreign }));
+                automaticRuns));
 
         void ReadStatus()
         {
@@ -296,7 +305,7 @@ internal sealed class SettingsViews
             AutomationProperties.SetAutomationId(button, title);
             AutomationProperties.SetName(button, $"{(installed ? "Remove" : "Install")} {title}");
             return new PDLine(title, control: new PDFlow(8,
-                new PDPill(installed ? "Installed" : "Not installed", installed ? PDGlyph.Check : "", installed ? PDRole.Done : PDRole.Quiet),
+                new PDPill(installed ? "Installed" : "Not installed", installed ? PDGlyph.Check : "\uEA3A", installed ? PDRole.Done : PDRole.Quiet),
                 button));
         }
     }
@@ -359,5 +368,6 @@ internal sealed class SettingsViews
         return null;
     }
 
-    private static PDButton Button(string title, Action action, string tip) => new(title, action, tip, small: true);
+    private static PDButton Button(string title, Action action, string tip) =>
+        new(title, action, tip, small: true) { HorizontalAlignment = HorizontalAlignment.Left };
 }

@@ -182,8 +182,13 @@ internal sealed class MainView : DockPanel
         if (filters != newFilters)
         {
             filters = newFilters;
-            sidebar.Set([new("filters", "", newFilters.Select(item => new PDSidebarItem(
-                item.Filter.ToString(), item.Title, FilterGlyph(item.Filter), item.Count)).ToArray())]);
+            var items = newFilters.Select(item => new PDSidebarItem(item.Filter.ToString(), item.Title,
+                FilterGlyph(item.Filter), item.Count)).ToArray();
+            sidebar.Set([new("open", "", items[..3]), new("closed", "", items[3..6]), new("all", "", items[6..])]);
+            // The kit hides untitled headings. Keep the gap on their bodies so it isn't a selectable row.
+            if (sidebar.Content is Panel stack)
+                foreach (var section in stack.Children.OfType<StackPanel>().Skip(1))
+                    section.Margin = new Thickness(0, 12, 0, 0);
         }
         sidebar.Selected = selectedFilter.ToString();
         if (search.Value != store.Main.Search)
@@ -305,11 +310,14 @@ internal sealed class MainView : DockPanel
     {
         var title = Said(row.Title, row.Strong ? PDFont.BodyStrong : PDFont.Body, row.Dimmed ? PDColor.SecondaryInk : PDColor.Ink);
         var line = Look.Line(row.Place, row.Owner) ?? row.Kind;
-        var words = V(3, title, Said(line, PDFont.Meta, PDColor.SecondaryInk));
+        var age = Text(row.Age, PDFont.Meta, PDColor.SecondaryInk).Margin(8, 0, 0);
+        var words = V(3, Fill(title, right: age), Said(line, PDFont.Meta, PDColor.SecondaryInk));
         if (row.Pills.Count > 0)
-            words.Children.Add(new PDFlow(4, row.Pills.Select(pill => new PDPill(pill.Label, "", Role(pill.Tone))).ToArray()));
-        var body = Fill(words, left: new PDSign(Role(row.Tone), AppLook.Glyph(row.Symbol), 28).Margin(0, 0, 8),
-            right: Text(row.Age, PDFont.Meta, PDColor.SecondaryInk).Margin(8, 0, 0));
+            words.Children.Add(new PDFlow(4, row.Pills.Select((pill, index) => new PDPill(pill.Label,
+                pill.Symbol is { } symbol ? AppLook.Glyph(symbol) : "", Role(pill.Tone),
+                filled: index == 0 && (pill.Tone is Tone.Fix or Tone.Turn))).ToArray()));
+        var sign = new PDSign(Role(row.Tone), AppLook.Glyph(row.Symbol), 28) { VerticalAlignment = VerticalAlignment.Top };
+        var body = Fill(words, left: sign.Margin(0, 0, 8));
         body.ToolTip = row.Tooltip;
         return body;
     }
@@ -317,18 +325,22 @@ internal sealed class MainView : DockPanel
     private static string Spoken(ReminderRow row) => Look.Line(row.Title, row.Kind, row.Age, row.Place, row.Owner,
         row.StateSentence, string.Join(", ", row.Pills.Select(pill => pill.Label))) ?? row.Title;
 
-    private static PDRole Role(Tone tone) => tone switch
+    internal static PDRole Role(Tone tone) => tone switch
     {
         Tone.Turn => PDRole.Turn, Tone.Fix => PDRole.Fix, Tone.Waiting => PDRole.Waiting,
         Tone.Done => PDRole.Done, Tone.News => PDRole.News, _ => PDRole.Quiet,
     };
 
-    private static string FilterGlyph(MainFilter filter) => AppLook.Glyph(filter switch
+    private static string FilterGlyph(MainFilter filter) => filter switch
     {
-        MainFilter.Due => "bell.badge", MainFilter.Upcoming => "clock.arrow.circlepath", MainFilter.Snoozed => "moon.zzz",
-        MainFilter.Done => "checkmark.circle", MainFilter.Dismissed => "xmark.circle", MainFilter.Expired => "hourglass",
-        _ => "rectangle.stack",
-    });
+        MainFilter.Due => AppLook.Glyph("bell.badge"),
+        MainFilter.Upcoming => AppLook.Glyph("clock.arrow.circlepath"),
+        MainFilter.Snoozed => AppLook.Glyph("moon.zzz"),
+        MainFilter.Done => AppLook.Glyph("checkmark.circle"),
+        MainFilter.Dismissed => AppLook.Glyph("xmark.circle"),
+        MainFilter.Expired => AppLook.Glyph("hourglass"),
+        _ => PDGlyph.Inbox,
+    };
 
     private static DataTemplate Template(Func<object, FrameworkElement> draw)
     {

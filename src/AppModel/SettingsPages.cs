@@ -7,7 +7,7 @@ internal sealed record SessionSettings(ValueList<LauncherChoice> Choices, Launch
     string CommandCaption, string CloseCaption, bool CanSetCommands);
 internal sealed record PopupSetting(PopupCase Case, string Label, PopupStyle Style);
 internal sealed record PopupVisibility(PopupPrefs.Kind Kind, string Label, bool All, bool? Claude, bool? Codex);
-internal sealed record PhoneTestButton(string Label, bool Enabled, bool Busy, string? Result);
+internal sealed record PhoneTestButton(string Label, bool Enabled, bool Busy, string? Result, bool? Succeeded);
 
 internal static class SettingsPages
 {
@@ -86,7 +86,7 @@ internal sealed class PhoneSettingsModel(Store store)
     private bool? sent;
 
     internal PhoneTestButton TestButton => new("Send Test Notification", store.Settings.PhoneReady && !sending && store.AppMode == Store.Mode.App,
-        sending, sent is null ? null : sent.Value ? "Sent. Check your phone." : "Couldn't send. Check the server, topic and token, then try again.");
+        sending, sent is null ? null : sent.Value ? "Sent. Check your phone." : "Couldn't send. Check the server, topic and token, then try again.", sent);
 
     internal async Task<bool> SendTest()
     {
