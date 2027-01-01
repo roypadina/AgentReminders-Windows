@@ -10,6 +10,7 @@ internal sealed class EditorModel
     private Reminder? openedRecord;
     private readonly HashSet<Reminder.Field> touched = [];
     private bool triedSave;
+    private ValueList<(Reminder.Field Field, string Message)>? savedProblems;
     internal const string ReloadMessage = "The saved reminder changed while this editor was open.";
     internal bool SavedChanged => openedRecord is { } before && (Original is not { } now || Shown(before) != Shown(now));
     internal bool CanReload => SavedChanged && Original is not null && !Running;
@@ -60,8 +61,8 @@ internal sealed class EditorModel
 
     internal IEnumerable<(Reminder.Field Field, string Message)> VisibleProblems()
     {
-        var saved = Original?.Problems(home: store.Home, checkUnusedFolder: false);
-        return Problems.Where(problem => triedSave || touched.Contains(problem.Field) || saved?.Contains(problem) == true);
+        savedProblems ??= openedRecord?.Problems(home: store.Home, checkUnusedFolder: false) ?? [];
+        return Problems.Where(problem => triedSave || touched.Contains(problem.Field) || savedProblems.Contains(problem));
     }
 
     internal const string CommandCaption = "Runs in PowerShell in this folder, without the agent's variables. Stopped after 10 minutes; its output is kept for 7 days.";
@@ -177,11 +178,12 @@ internal sealed class EditorModel
             if (Original is { } original)
                 buttons.Add(new(store.CopiedForAgent == original.Id && store.Feedback == Store.CopyFeedback.Editor ? "Copied" : Store.CopyForAgentTitle,
                     ActionKind.CopyForAgent, store.CanCopyForAgent(original.Id), Tip: Store.CopyForAgentTip));
+            var canSave = CanSave;
             if (ReadOnly)
                 buttons.AddRange([new("Duplicate…", ActionKind.Duplicate, !store.ChangesOff), new("Reopen", ActionKind.Reopen, !store.ChangesOff),
                     new("Close", ActionKind.Close, Prominent: true)]);
             else
-                buttons.AddRange([new("Cancel", ActionKind.Close), new("Save", ActionKind.Save, CanSave, Prominent: true, Tip: Problems is [var (_, missing), ..] ? missing : null)]);
+                buttons.AddRange([new("Cancel", ActionKind.Close), new("Save", ActionKind.Save, canSave, Prominent: true, Tip: !canSave && Problems is [var (_, missing), ..] ? missing : null)]);
             return buttons.ToValueList();
         }
     }
@@ -206,7 +208,7 @@ internal sealed class EditorModel
         Refusal = null;
         if (!keepDraft && !Dirty && Original is { Status: ReminderStatus.Scheduled } saved)
         {
-            openedRecord = saved;
+            (openedRecord, savedProblems) = (saved, null);
             Draft = opened = saved.Cwd is { } cwd ? saved with { Cwd = Look.Abbreviate(cwd, store.Home) } : saved;
         }
         return true;

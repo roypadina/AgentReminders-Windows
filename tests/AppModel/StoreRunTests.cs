@@ -204,8 +204,11 @@ public sealed class StoreRunTests
         file.Mutate(data => data.Reminders = [data.Reminders[0] with { Command = "replacement" }]);
         command.Release.SetResult(new(23, false, "Made-up output write failure"));
         await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Contains(fakes.Announcements, a => a.Contains("Made-up output write failure", StringComparison.Ordinal));
-        Assert.Equal(!paused, fakes.Announcements.Any(a => a.StartsWith("Earlier run finished", StringComparison.Ordinal)));
+        bool Told() => fakes.Announcements.Any(a => a.StartsWith("Earlier run finished", StringComparison.Ordinal) &&
+            a.Contains("Made-up output write failure", StringComparison.Ordinal));
+        Assert.Equal(!paused, Told());
+        store.Pause(null);
+        Assert.True(Told());
     }
 
     private sealed class OutputWarningRunner : ICommandRunner
@@ -219,6 +222,7 @@ public sealed class StoreRunTests
             return Release.Task;
         }
     }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

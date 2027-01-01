@@ -344,38 +344,21 @@ internal sealed partial class Store : IDisposable
     private void RegisterUndo(Dictionary<string, Reminder?> records, string name)
     {
         var expected = records.Keys.ToDictionary(id => id, id => OnDisk(Reminder(id)), StringComparer.Ordinal);
-        var displaced = records.Values.OfType<Reminder>().Where(r => WaitingForTurn(r) &&
-            (expected[r.Id] is not { Status: ReminderStatus.Scheduled } after || !SameFire(r, after)))
-            .Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         revision++;
         UndoManager.Register(name, () =>
         {
             Dictionary<string, Reminder?>? opposite = null;
-            var rearmed = false;
             if (!Commit(null, list =>
             {
-                if (expected.Any(entry => UndoFields(list.FirstOrDefault(r => r.Id == entry.Key)) != UndoFields(entry.Value))) return;
+                if (expected.Any(entry => !Unchanged(list.FirstOrDefault(r => r.Id == entry.Key), entry.Value, records[entry.Key]))) return;
                 opposite = global::AgentReminders.Reminder.Swap(list, records, keepRunState: false);
                 for (var i = 0; i < list.Count; i++)
-                {
-                    var r = list[i];
-                    if (!opposite.TryGetValue(r.Id, out var current)) continue;
-                    var before = expected[r.Id];
-                    if (current is not null && before is not null)
-                    {
-                        if (current.HandledAt > before.HandledAt || before.HandledAt is null && current.HandledAt is not null)
-                            r = r with { HandledAt = current.HandledAt };
-                        if ((current.SeenAt, current.AgentDoneAt, current.AgentBy, current.AgentNote) !=
-                            (before.SeenAt, before.AgentDoneAt, before.AgentBy, before.AgentNote))
-                            r = r with { SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt, AgentBy = current.AgentBy, AgentNote = current.AgentNote };
-                    }
-                    if (displaced.Contains(r.Id) && !WaitingForTurn(r) && !launching.Contains(r.Id))
-                    {
-                        r = r with { HandledAt = null };
-                        rearmed = true;
-                    }
-                    list[i] = r;
-                }
+                    if (opposite.GetValueOrDefault(list[i].Id) is { } current && current != expected[current.Id])
+                        list[i] = list[i] with
+                        {
+                            HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
+                            AgentBy = current.AgentBy, AgentNote = current.AgentNote,
+                        };
             }, resync: false))
             {
                 if (!ChangesOff) UndoManager.Retry();
@@ -390,14 +373,18 @@ internal sealed partial class Store : IDisposable
                 undoRevision = ++revision;
                 undoUntil = Now.Plus(10);
             }
-            Sync(handle: rearmed);
+            Sync();
         });
     }
 
-    private static Reminder? UndoFields(Reminder? r) => r is null ? null : r with
-    {
-        HandledAt = null, SeenAt = null, AgentDoneAt = null, AgentBy = null, AgentNote = null,
-    };
+    /// <summary>As the change left it. What the app or an agent noted since stays, when going back keeps its time and state.</summary>
+    private static bool Unchanged(Reminder? current, Reminder? expected, Reminder? back) => current == expected ||
+        current is not null && expected is not null && back is not null && back.Status == current.Status && SameFire(back, current) &&
+        current == expected with
+        {
+            HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
+            AgentBy = current.AgentBy, AgentNote = current.AgentNote,
+        };
 
     private Reminder? OnDisk(Reminder? r) => r is null || File.Path is null ? r : global::AgentReminders.Reminder.FromJson(r.ToJson());
 
@@ -424,6 +411,11 @@ internal sealed partial class Store : IDisposable
                 Panels.ShowNote("Reminders File Was Unreadable", File.RepairMessage ?? "Agent Reminders started with an empty list.", "reminders.json");
             }
             if (started && ChangesOff) CheckFile();
+            if (started && !IsPaused && heldNews is { } news)
+            {
+                heldNews = null;
+                Panels.ShowNote("Earlier run finished", news);
+            }
             if (started && handle && AppMode == Mode.App)
             {
                 handle = ReadPreferences();

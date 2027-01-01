@@ -26,11 +26,11 @@ internal static class AgentSetup
     internal const string CodexOnWindows = """
         ## Codex on Windows
 
-        Codex's sandbox lets a command write only inside the workspace, and `agent-reminders` saves to
-        `%LOCALAPPDATA%\AgentReminders`. So ask the user for approval to run it outside the sandbox each time it changes a
-        reminder (`add`, `edit`, `snooze`, `seen`, `done`, `dismiss`), and say why. `list` and `show` need no approval. After an
-        `access denied` nothing was changed: ask for the approval and run the command again. Never change the sandbox settings or
-        Codex's configuration yourself.
+        Codex's usual sandbox lets a command write only inside the workspace, and `agent-reminders` saves to
+        `%LOCALAPPDATA%\AgentReminders`. Unless your permissions already allow that folder, ask the user for approval to run it
+        outside the sandbox each time it changes something (every command but `list`, `show`, `setup guide` and `setup status`),
+        and say why. After an `access denied` nothing was changed: ask for the approval and run the command again. Never change
+        the sandbox settings or Codex's configuration yourself.
 
         To come back to this same session, use `--resume "$env:CODEX_THREAD_ID" --agent codex` (your own thread id), not
         `--resume-self`, which works only in Claude Code, and not `--new-session`.
@@ -52,8 +52,8 @@ internal static class AgentSetup
         When the user asks you to come back to something later (remind me, check again in N days, follow up on), use the
         `agent-reminders` command: run `agent-reminders setup guide` first and follow it. Never set a reminder the user did not ask for.
         If `agent-reminders` is not on the PATH, use {MacPath} on a Mac or {CliPath} on Windows.
-        On Windows it saves outside the workspace: ask for approval to run it outside the sandbox when it changes a reminder, and
-        never change the sandbox settings yourself. To come back to this session in Codex, use `--resume` with your own thread id
+        On Windows it saves outside the workspace: unless you may write there, ask for approval to run it outside the sandbox when
+        it changes a reminder, and never change the sandbox settings yourself. To come back to this session in Codex, use `--resume` with your own thread id
         (`CODEX_THREAD_ID`) and `--agent codex`; `--resume-self` works only in Claude Code.
         {CodexEnd}
         """;

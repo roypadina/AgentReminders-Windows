@@ -16,6 +16,8 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
 {
     private static readonly TimeSpan Keep = TimeSpan.FromDays(7);
     internal static readonly TimeSpan StartupWindow = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan WordsLimit = TimeSpan.FromSeconds(1);
+    private static readonly string[] RunFiles = [".json", ".prompt.md", ".claimed", ".started", ".exit", ".error", ".words", ".lock"];
     internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(15);
     internal Func<IReadOnlyDictionary<string, string>> UserEnvironment { get; init; } = AgentRun.UserEnvironment;
 
@@ -132,13 +134,27 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         while (true)
         {
             if (Exit(id) is { } exit)
-                return exit.Status != 0 && exit.Seconds < StartupWindow.TotalSeconds
-                    ? Files.Read(AgentRun.WordsPath(runsDir, id)) is { } words
-                        ? $"The agent ended at once (status {exit.Status}): {Encoding.UTF8.GetString(words).TrimEnd()}"
-                        : $"The agent exited with status {exit.Status}. Check the terminal for details." : null;
+            {
+                if (exit.Status == 0 || exit.Seconds >= StartupWindow.TotalSeconds) return null;
+                return await Words(id) is { Length: > 0 } words ? $"The agent ended at once (status {exit.Status}): {words}"
+                    : $"The agent exited with status {exit.Status}. Check the terminal for details.";
+            }
             if (clock.Elapsed >= StartupWindow) return null;
             await Task.Delay(50);
         }
+    }
+
+    /// <summary>What the agent said last. The file goes once it is read.</summary>
+    private async Task<string?> Words(string id)
+    {
+        var path = AgentRun.WordsPath(runsDir, id);
+        for (var clock = Stopwatch.StartNew(); clock.Elapsed < WordsLimit; await Task.Delay(20))
+            if (File.Exists(path) && Files.Read(path) is { } words)
+            {
+                Files.Delete(path, TimeSpan.Zero);
+                return Encoding.UTF8.GetString(words).TrimEnd();
+            }
+        return null;
     }
 
     private (int Status, long Seconds)? Exit(string id)
@@ -218,12 +234,19 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         AppHome.Guard(runsDir);
-        foreach (var path in ClaudeSessions.Entries(runsDir))
+        var entries = ClaudeSessions.Entries(runsDir).ToArray();
+        HashSet<string>? claimed = null;
+        foreach (var path in entries)
         {
             // Only files this launcher made. Logs and anything another feature keeps are its own to prune.
-            if (!AgentRun.IsValidID(Path.GetFileName(path).Split('.')[0])) continue;
+            var name = Path.GetFileName(path);
+            var id = name.Split('.')[0];
+            if (!AgentRun.IsValidID(id) || !RunFiles.Contains(name[id.Length..])) continue;
             try
             {
+                // A claim that is still open needs to know whether its run had started.
+                if (name.EndsWith(".started", StringComparison.Ordinal) && (claimed ??= entries.Where(x => x.EndsWith(".claim", StringComparison.Ordinal))
+                    .Select(x => Files.Read(x, TimeSpan.Zero) is { } token ? Encoding.UTF8.GetString(token) : "").ToHashSet(StringComparer.Ordinal)).Contains(id)) continue;
                 if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
                     now - File.GetLastWriteTimeUtc(path) > Keep) Files.Delete(path, TimeSpan.Zero);
             }

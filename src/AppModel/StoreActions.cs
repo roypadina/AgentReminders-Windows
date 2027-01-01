@@ -2,7 +2,7 @@ namespace AgentReminders;
 
 internal sealed partial class Store
 {
-    internal string? ChangeRefusal => File.Failure ?? (File.Busy is null ? null : File.Denied ?? BusyMessage);
+    internal string? ChangeRefusal => File.Failure ?? File.Denied ?? (File.Busy is null ? null : BusyMessage);
 
     private void ShowBusyAction()
     {
@@ -206,15 +206,19 @@ internal sealed partial class Store
         return true;
     }
 
-    internal bool ReopenShown(IReadOnlyList<Reminder> shown) => Apply(shown.Select(r => r.Id), "Reopen", r =>
+    internal bool ReopenShown(IReadOnlyList<Reminder> shown)
     {
-        var reopened = r.Reopened();
-        if (!reopened.Auto || reopened.State(Now) != ReminderState.Due) return reopened;
-        // Bring it back for a click, even if the repeat has a newer due time.
-        var pending = new List<Reminder> { reopened };
-        global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar);
-        return pending[0];
-    }, shown: shown);
+        foreach (var r in shown) DropTurns(r.Id);
+        return Apply(shown.Select(r => r.Id), "Reopen", r =>
+        {
+            var reopened = r.Reopened();
+            if (!reopened.Auto || reopened.State(Now) != ReminderState.Due) return reopened;
+            // Bring it back for a click, even if the repeat has a newer due time.
+            var pending = new List<Reminder> { reopened };
+            global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar);
+            return pending[0];
+        }, shown: shown);
+    }
 
     internal async Task<bool> CopyForAgent(string id, CopyFeedback feedback = CopyFeedback.Menu)
     {

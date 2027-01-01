@@ -184,7 +184,7 @@ public sealed class PopupBlockTests
     public void DismissAllEndsEachRowWithTheUserAsActor()
     {
         using var store = Fixtures.GroupStore(new Clock(), count: 2);
-        store.Panels.ShowNote("Reminders File Problem", "Made up.");
+        store.Panels.ShowNote("Reminders File Problem", "Made up.", "reminders.json");
         Assert.Equal(3, store.Panels.View.Rows.Count);
         Assert.True(store.Panels.DismissAll());
         Assert.All(store.Reminders, r => Assert.Equal(ReminderStatus.Dismissed, r.Status));

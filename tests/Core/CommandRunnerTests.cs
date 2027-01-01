@@ -119,7 +119,8 @@ public sealed class CommandRunnerTests : IDisposable
         Assert.Equal(new CommandResult(0, false), await Runner().Run(command, Cwd, Log));
         var file = Path.Combine(Cwd, "done");
         Assert.False(File.Exists(file));  // The runner returned before the background command.
-        while (!File.Exists(file) && clock.Elapsed < TimeSpan.FromSeconds(20)) await Task.Delay(25);
+        // The program may still have the file open, and empty, when it first shows up.
+        while (Files.Read(file) is not { Length: > 0 } && clock.Elapsed < TimeSpan.FromSeconds(20)) await Task.Delay(25);
         Assert.Equal("ok", File.ReadAllText(file));
     }
 

@@ -8,6 +8,13 @@ internal sealed partial class Store
         var shownNotes = shown is null ? Reminder(id)?.Notes : null;
         Now = clock.Now;
         if (!Load(observe: started)) { Sync(handle: false); return null; }
+        if (File.Denied is { } denied)
+        {
+            // It would run, and nothing could say so: after a restart it would run again.
+            Panels.ShowNote("Nothing Changed", denied + ".", "reminders.json");
+            Sync(handle: false);
+            return null;
+        }
         var kind = startNew ? ActionKind.StartNewSession : ActionKind.Run;
         var current = Reminder(id);
         if (shown is not null && !NotificationContent.Matches(shown, current, kind) ||
@@ -22,6 +29,7 @@ internal sealed partial class Store
             Panels.ShowNote("It Runs by Itself", "This reminder will run after the one before it.", "");
             return null;
         }
+        DropTurns(id);
         if (AppMode == Mode.App)
         {
             if (!r.NeedsHandling(Now)) return RunCore(r, startNew, automatic: null);
@@ -75,6 +83,7 @@ internal sealed partial class Store
         AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output, string? Warning);
     private readonly Dictionary<string, RunResult> pendingResults = [];
     private readonly Dictionary<string, Guid> pendingNotes = [];
+    private string? heldNews;
 
     internal bool ResultPending(string id) => pendingResults.ContainsKey(id);
     internal string? PendingResultMessage(string id) => pendingResults.GetValueOrDefault(id) is not { } result ? null :
@@ -225,16 +234,15 @@ internal sealed partial class Store
         pendingResults.Remove(id);
         launching.Remove(id);
         commandRuns.Remove(id);
-        if (interrupted.Remove(id, out var old) && !SameFire(old, notice)) ReleaseClaim(old);
+        if (interrupted.Remove(id, out var old)) ReleaseTime(old);
         ReleaseClaim(notice);
         if (disposed) return true;
         if (pendingNotes.Remove(id, out var note)) Panels.ClearNote(note);
 
         foreach (var (_, mark) in marks) Panels.ShowMark(outcome!, mark);
-        if (changedAction && !IsPaused)
-            Panels.ShowNote("Earlier run finished", Look.Join("\n",
-                failure is null ? $"{notice.Title} ran before the reminder was edited."
-                    : $"{notice.Title} failed before the reminder was edited. {failure}", warning)!);
+        if (changedAction) // Sync shows it, after a pause when alerts are paused.
+            heldNews = Look.Join("\n", heldNews, failure is null ? $"{notice.Title} ran before the reminder was edited."
+                : $"{notice.Title} failed before the reminder was edited. {failure}", warning);
         else if (warning is not null && (failure is null || !stillScheduled))
             Panels.ShowNote(notice.Title, warning, "Command output");
         if (failure is not null)

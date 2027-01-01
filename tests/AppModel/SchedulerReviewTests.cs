@@ -824,7 +824,7 @@ public sealed class SchedulerReviewTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task UndoRestoresTheWaitingFireAfterSnooze(bool drained)
+    public async Task AnUndoneSnoozeRunsInItsTurnAndWaitsForAClickOnceTheTurnHasPassed(bool drained)
     {
         using var folder = new TestFolder();
         var clock = new Clock();
@@ -847,7 +847,8 @@ public sealed class SchedulerReviewTests
         Assert.Null(store.Reminder(next.Id)?.SnoozedUntil);
         if (!drained) release.SetResult((null, ""));
         await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Single(fakes.Launches, call => call.Reminder.Id == next.Id);
+        Assert.Equal(drained ? 0 : 1, fakes.Launches.Count(call => call.Reminder.Id == next.Id));
+        Assert.Equal(drained, store.PanelDue.Any(r => r.Id == next.Id));
     }
 
     [Theory]

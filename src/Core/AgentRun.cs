@@ -108,9 +108,10 @@ internal static class AgentRun
                 {
                     agent.WaitForExit();
                     var status = agent.ExitCode;
-                    // Before the end is written: the card is made from both.
-                    if (status != 0 && end.Early && LastWords.Since(row) is { } words) Save(WordsPath(runsDir, id), words);
+                    var early = status != 0 && end.Early;
                     end.Write(status);
+                    // After the end: reading the console must not make a quick failure look like a long run.
+                    if (early) Save(WordsPath(runsDir, id), LastWords.Since(row) ?? "");
                     if (status == NotStarted) WriteError(runsDir, id, "Agent Reminders: the agent exited with status 127. Check the terminal for details.");
                 }
             }

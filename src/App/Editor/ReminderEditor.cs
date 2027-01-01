@@ -266,6 +266,7 @@ internal sealed class ReminderEditor : ContentControl
         var lines = model.Draft.LateRules.Select((rule, index) => (UIElement)Rule(rule, index)).ToList();
         var add = Button("Add Rule", () =>
         {
+            model.Touch(Reminder.Field.Late);
             model.AddRule();
             Rebuild(lateDetails, BuildRules);
         }, "Add what happens when it is this late", PDGlyph.Add);
@@ -285,6 +286,7 @@ internal sealed class ReminderEditor : ContentControl
             value => ChangeRule(index, draft => draft with { After = (value ?? 1) * seconds })) { Width = 176 };
         var units = Choice("Unit", Enum.GetValues<LateUnit>().Select(value => (value, value.ToString())), unit, value =>
         {
+            model.Touch(Reminder.Field.Late);
             model.ChangeRule(index, draft => draft with
             {
                 After = Math.Clamp(Math.Round(draft.After / seconds, MidpointRounding.AwayFromZero) * EditorModel.Seconds(value),
@@ -295,11 +297,13 @@ internal sealed class ReminderEditor : ContentControl
         var then = Choice("Then", Enum.GetValues<LateRule.Kind>().Select(value => (value, EditorModel.RuleTitle(value))),
             rule.Then, value =>
             {
+                model.Touch(Reminder.Field.Late);
                 model.ChangeRule(index, draft => new LateRule(draft.After, value, draft.Text));
                 Rebuild(lateDetails, BuildRules);
             });
         var remove = PDButton.OnlyIcon(PDGlyph.Remove, "Remove this rule", () =>
         {
+            model.Touch(Reminder.Field.Late);
             model.RemoveRule(index);
             Rebuild(lateDetails, BuildRules);
         }).Named("Remove Rule", "Remove this rule");

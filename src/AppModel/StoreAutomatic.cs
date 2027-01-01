@@ -24,6 +24,25 @@ internal sealed partial class Store
         ? Path.Combine(folder, FormattableString.Invariant($"auto-{Path.GetFileName(File.Path)}-{r.Id}-{r.DueAt.UtcTicks}-{r.FireAt.UtcTicks}.claim"))
         : null;
 
+    /// <summary>The claims of this planned time, whichever snooze of it they were for.</summary>
+    private static IEnumerable<string> Claims(string[] files, string path)
+    {
+        var time = path[..path.LastIndexOf('-')];
+        return files.Where(file => file.StartsWith(time + "-", StringComparison.Ordinal) || file == time + ".claim");
+    }
+
+    private static string[] ClaimFiles(string folder)
+    {
+        try { return Directory.GetFiles(folder, "auto-*.claim"); }
+        catch (Exception error) when (PreferenceProblem(error)) { return []; }
+    }
+
+    private void ReleaseTime(Reminder notice)
+    {
+        if (ClaimPath(notice) is not { } path) return;
+        foreach (var file in Claims(ClaimFiles(Path.GetDirectoryName(path)!), path).ToArray()) DeleteClaim(file);
+    }
+
     private void ReleaseClaim(Reminder notice)
     {
         if (ClaimPath(notice) is { } path) DeleteClaim(path);
@@ -48,8 +67,17 @@ internal sealed partial class Store
             if (Reminder(id) is { Status: ReminderStatus.Scheduled } current && current.DueAt == old.DueAt) continue;
             interrupted.Remove(id);
             failures.Remove(id);
-            ReleaseClaim(old);
+            ReleaseTime(old);
         }
+        string[]? files = null;
+        // Started before the app ended, and snoozed since: nobody knows how far it came, so it still waits for a click.
+        bool StartedEarlier(string path) => Claims(files ??= ClaimFiles(folder), path).Any(file =>
+        {
+            if (spentClaims.Contains(file)) return false;
+            try { return Files.Read(file, TimeSpan.Zero) is { } other && Started(Encoding.UTF8.GetString(other)); }
+            catch (Exception error) when (PreferenceProblem(error)) { return true; }
+        });
+        bool Started(string token) => AgentRun.IsValidID(token) && System.IO.File.Exists(AgentRun.StartedPath(folder, token));
         foreach (var r in Reminders)
         {
             if (r.Status != ReminderStatus.Scheduled || launching.Contains(r.Id) || WaitingForTurn(r) ||
@@ -69,13 +97,12 @@ internal sealed partial class Store
                 failures[r.Id] = new("Agent Reminders closed before this could run", Automatic: r.Auto);
                 continue;
             }
-            if (claim is null)
+            if (claim is null && !StartedEarlier(path))
             {
                 if (interrupted.Remove(r.Id)) failures.Remove(r.Id);
                 continue;
             }
-            var token = Encoding.UTF8.GetString(claim);
-            var ran = AgentRun.IsValidID(token) && System.IO.File.Exists(AgentRun.StartedPath(folder, token));
+            var ran = claim is null || Started(Encoding.UTF8.GetString(claim));
             interrupted[r.Id] = r;
             failures[r.Id] = new(ran ? "Agent Reminders closed before the result was known" :
                 "Agent Reminders closed before this could run", Automatic: r.Auto);
@@ -146,7 +173,7 @@ internal sealed partial class Store
                 Panels.EndReminder(old, EndedBy.Rule, Why.Replaced);
                 if (interrupted.Remove(r.Id, out var cut))
                 {
-                    ReleaseClaim(cut);
+                    ReleaseTime(cut);
                     cutOff.Add(r.Title);
                 }
             }
@@ -170,7 +197,7 @@ internal sealed partial class Store
                 if (!TryDecide(queued, out var ready, out var yielded)) break;
                 if (ready is null)
                 {
-                    automaticQueue.Dequeue();
+                    LeaveQueue(queued);
                     ReleaseClaim(queued.Notice);
                     if (yielded is { } r) Push(r, r.Status == ReminderStatus.Expired ? PhoneKind.Expired : PhoneKind.Due);
                     Sync();
@@ -191,7 +218,7 @@ internal sealed partial class Store
                 catch (AutomaticRunDeferred) { deferred = true; }
                 finally
                 {
-                    if (!deferred) automaticQueue.Dequeue();
+                    if (!deferred) LeaveQueue(queued);
                     Sync(handle: !deferred && pendingResults.Count == 0);
                 }
                 if (deferred) break;
@@ -209,6 +236,22 @@ internal sealed partial class Store
                 !r.NeedsRoll(at, Calendar) && r.Notes == prepared.Notes &&
                 !WaitsForClick(r.Applying(r.LateRule(at.Since(r.FireAt)))) && SameAction(r with { HandledAt = at }, prepared);
         }
+    }
+
+    private void LeaveQueue(AutomaticClaim run)
+    {
+        if (automaticQueue.TryPeek(out var head) && head == run) automaticQueue.Dequeue();
+    }
+
+    /// <summary>The user runs or reopens it: its old turn must not come back, also not by Undo. A turn that runs now stays.</summary>
+    private void DropTurns(string id)
+    {
+        if (launching.Contains(id)) return;
+        var all = automaticQueue.ToArray();
+        automaticQueue.Clear();
+        foreach (var run in all)
+            if (run.Notice.Id == id) ReleaseClaim(run.Notice);
+            else automaticQueue.Enqueue(run);
     }
 
     // True means the head was decided and can leave the queue. A busy file leaves it in place.
@@ -247,7 +290,7 @@ internal sealed partial class Store
                         // An existing claim may already have started this fire.
                         if (Files.Claim(path, Encoding.UTF8.GetBytes(queued.RunID))) replacement = launch = r;
                     }
-                    catch (Exception error) when (PreferenceProblem(error)) { defer = true; return; }
+                    catch (Exception error) when (PreferenceProblem(error)) { panel = r; } // Without a claim only a click runs it.
                 }
             }
             else panel = r;

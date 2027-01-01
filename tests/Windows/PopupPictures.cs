@@ -69,7 +69,7 @@ public sealed class PopupPictures
             Save("block-long", overflow.Panels.View, width: 340);
 
             using var preview = Fixtures.EmptyStore(new Clock());
-            preview.Panels.ShowNote("Reminders File Problem", "The file is from a newer version. It was left alone.");
+            preview.Panels.ShowNote("Reminders File Problem", "The file is from a newer version. It was left alone.", "reminders.json");
             Save("alert-file-note", preview.Panels.View);
             foreach (var @case in Enum.GetValues<PopupCase>())
             {
