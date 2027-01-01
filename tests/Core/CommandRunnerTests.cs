@@ -80,7 +80,7 @@ public sealed class CommandRunnerTests : IDisposable
         Assert.Contains("a made-up failure שלום", log);
         Assert.DoesNotContain("CLIXML", log);
         Assert.DoesNotContain("<Objs", log);
-        Assert.DoesNotContain("\u001b", log);  // no colors in a file
+        Assert.False(log.Contains((char)27), log);  // no colors in a file
     }
 
     [Fact]
