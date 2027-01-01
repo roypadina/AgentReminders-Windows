@@ -8,6 +8,20 @@ public sealed class ReminderTests
 {
     private static readonly DateTimeOffset Due = T0.Plus(3600);
 
+    [Theory]
+    [InlineData(3600)]
+    [InlineData(7200)]
+    public void RollingARepeatUsesALaterRunMarkerOnlyOnce(int runOffset)
+    {
+        var r = Sample(due: Due) with { LastRunFor = Due.Plus(runOffset), Repeating = new(Repeat.Every("1h"), Left: 1) };
+        var next = r.Roll(Due.Plus(3600), TimeZoneInfo.Utc);
+        Assert.Equal(0L, next.Repeating?.Left);
+        var following = next.Roll(Due.Plus(7200), TimeZoneInfo.Utc);
+        Assert.Equal(Due.Plus(7200), following.DueAt);
+        Assert.Equal(0L, following.Repeating?.Left);
+        Assert.Null(next.LastRunFor);
+    }
+
     [Fact]
     public void MovingARepeatEarlierClearsTheOldFiresRunMarker()
     {

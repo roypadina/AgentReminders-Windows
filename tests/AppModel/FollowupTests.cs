@@ -694,7 +694,7 @@ public sealed class FollowupTests
             var story = new List<string>();
             var lost = new HashSet<(DateTimeOffset Due, DateTimeOffset Fire)>();
             string? wrong = null;
-            (DateTimeOffset Due, DateTimeOffset Fire)? now = null;
+            Reminder? now = null;
             TaskCompletionSource<(string?, string)>? other = null;
             var fake = new ModelFakes();
             fake.OnLaunch = async (r, request) =>
@@ -711,7 +711,7 @@ public sealed class FollowupTests
                 if (request.Automatic) byItself++;
                 if (request.Automatic && (ran.Contains(fire) || lost.Contains(fire))) wrong ??= "twice";
                 lost.Remove(fire); // the user decided
-                now = fire;
+                now = r;
                 var result = await gate.Task;
                 if (result.Item1 is null) ran.Add(fire);
                 now = null;
@@ -754,9 +754,42 @@ public sealed class FollowupTests
                     case 4: store.Close([row.Id], ReminderStatus.Dismissed); break;
                     case 5: store.Close([row.Id], ReminderStatus.Done); break;
                     case 6 or 7:
+                        var before = store.Reminder(row.Id);
+                        var active = now;
                         if (action == 6) store.Undo(); else store.Redo();
                         undone++;
                         if (launches != fake.Launches.Count) wrong = "launched by Undo";
+                        if (wrong is null && active is not null &&
+                            store.Reminder(row.Id) is { Status: ReminderStatus.Scheduled, Auto: true } restored &&
+                            restored.FireAt < clock.Now &&
+                            restored.DueAt == active.DueAt && restored.FireAt == active.FireAt &&
+                            !Store.SameAction(restored, active) &&
+                            (before?.Status != ReminderStatus.Scheduled || before.FireAt != restored.FireAt ||
+                                before.DueAt != restored.DueAt || !Store.SameAction(before, restored)))
+                        {
+                            // Let the old action fail before the tick so its in-flight state cannot hide a launch.
+                            story.Add("check overdue restore");
+                            var activeRun = gate;
+                            gate = new();
+                            var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                            void ObserveFinish()
+                            {
+                                if (!store.Launching.Contains(row.Id)) finished.TrySetResult();
+                            }
+                            store.Changed += ObserveFinish;
+                            try
+                            {
+                                activeRun.SetResult(("Example failure", ""));
+                                ObserveFinish();
+                                await finished.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                            }
+                            finally { store.Changed -= ObserveFinish; }
+                            store.Tick();
+                            if (fake.Launches.Skip(launches).Any(call => call.Request.Automatic &&
+                                call.Reminder.Id == row.Id && call.Reminder.FireAt == restored.FireAt &&
+                                Store.SameAction(call.Reminder, restored)))
+                                wrong = "launched the overdue restored action";
+                        }
                         break;
                     case 8 or 9:
                         var ended = gate;
@@ -770,7 +803,7 @@ public sealed class FollowupTests
                     case 11: clock.Now = clock.Now.Plus(random.Next(1, 90)); store.Tick(); break;
                     default:
                         store.Dispose(); // what ran now never gets an answer, and nobody knows how far it came
-                        if (now is { } cut) lost.Add(cut);
+                        if (now is { } cut) lost.Add((cut.DueAt, cut.FireAt));
                         // Only the fire currently on disk can carry a completed run across restart.
                         var saved = store.Reminder(row.Id);
                         ran.RemoveWhere(fire => saved is not { Status: ReminderStatus.Scheduled } ||

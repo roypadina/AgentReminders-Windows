@@ -381,7 +381,11 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
             if (series.Left <= 0) return this with { Repeating = null };
             series = series with { Left = series.Left - 1 };
         }
-        return ClearAgentMarks() with { DueAt = latest.Value, SnoozedUntil = null, HandledAt = null, Repeating = series };
+        return ClearAgentMarks() with
+        {
+            DueAt = latest.Value, SnoozedUntil = null, HandledAt = null, Repeating = series,
+            LastRunFor = LastRunFor >= latest ? null : LastRunFor,
+        };
     }
 
     /// <summary>The app and CLI call this in the same change that closed the old occurrence, so Undo takes both back.

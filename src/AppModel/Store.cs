@@ -321,6 +321,9 @@ internal sealed partial class Store : IDisposable
         {
             var before = file.Reminders;
             var list = before.ToList();
+            // A move can clear a completed fire's marker, including the first move after a restart.
+            foreach (var r in before)
+                if (r.Status == ReminderStatus.Scheduled && r.LastRunFor == r.FireAt) ran.Add(RunFire(r));
             body(list);
             // The user's edit is undoable. Remembering a completed run is part of saving it.
             if (undo is not null) records = global::AgentReminders.Reminder.Changes(before, list);
@@ -355,12 +358,15 @@ internal sealed partial class Store : IDisposable
                 {
                     if (!opposite.TryGetValue(list[i].Id, out var current)) continue;
                     if (current is not null && current != expected[current.Id] && SameFire(list[i], current))
-                        list[i] = list[i] with
-                        {
-                            HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
-                            LastRunFor = current.LastRunFor,
-                            AgentBy = current.AgentBy, AgentNote = current.AgentNote,
-                        };
+                    {
+                        list[i] = list[i] with { HandledAt = current.HandledAt, LastRunFor = current.LastRunFor };
+                        if (list[i].Status == current.Status)
+                            list[i] = list[i] with
+                            {
+                                SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
+                                AgentBy = current.AgentBy, AgentNote = current.AgentNote,
+                            };
+                    }
                     list[i] = BroughtBack(list[i], current, ranAlready);
                 }
             }, resync: false))
@@ -400,13 +406,16 @@ internal sealed partial class Store : IDisposable
     /// <summary>Undo and Redo start nothing: a planned time that came due meanwhile, or had a run before, comes back for a click.</summary>
     private Reminder BroughtBack(Reminder r, Reminder? current, List<string> ranAlready)
     {
-        bool InFlight() => running.TryGetValue(r.Id, out var active) && SameFire(active, r);
+        var active = running.GetValueOrDefault(r.Id);
+        bool InFlight() => active is not null && SameFire(active, r) && SameAction(active, r);
         bool Ran() => ran.Contains(RunFire(r));
         // An in-flight run may still fail to start. Its result will decide what counts.
         if (r.Status != ReminderStatus.Scheduled || InFlight()) return r;
         if (Ran()) r = MarkRun(r); // the count matters if it rolls below
+        // A running automatic action still occupies its queue entry until its result.
+        var waiting = (active is null || !SameFire(active, r)) && WaitingForTurn(r);
         if (current?.Status == ReminderStatus.Scheduled && SameFire(current, r) && SameAction(current, r) ||
-            WaitingForTurn(r) && !Ran()) return r;
+            waiting && !Ran()) return r;
         var at = File.Path is null ? Now : Now.WholeSecond();
         if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
         if (InFlight()) return r;
