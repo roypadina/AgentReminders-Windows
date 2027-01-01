@@ -56,6 +56,11 @@ public sealed class UsageKitTests
         Assert.Equal("hairline", settings["styleRan"]);
         Assert.Equal("1-2", settings["popupOverrides"]);
         Assert.Equal("6-10", settings["scheduled"]);
+        // The relay refuses a whole report for one key it does not know: add a new one there first.
+        string[] known = ["autoFocus", "automaticRuns", "claudeCommand", "clickFocus", "closeInstruction", "codexCommand", "customCommand",
+            "defaultSnooze", "groupRows", "launchAtLogin", "launcher", "mainFilter", "mainGroup", "phonePush", "phoneSelfHosted", "playSound",
+            "popupDue", "popupMarks", "popupOverrides", "popupRan", "scheduled", "showCount", "styleDue", "styleRan", "styleReturned"];
+        Assert.Equal(known, settings.Keys.Order(StringComparer.Ordinal));
         Assert.DoesNotContain("fictional wrapper", settings.Values);
         Assert.DoesNotContain("example-only", settings.Values);
         Assert.DoesNotContain("https://push.example", settings.Values);

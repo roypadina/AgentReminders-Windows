@@ -11,3 +11,5 @@ All notable changes to Agent Reminders for Windows are recorded here. The format
 - Resume Claude Code or Codex with a saved prompt, start a new session, or run a PowerShell command. Choose which reminders can run automatically in Settings.
 - Send selected reminders to your phone with ntfy.
 - Install the Claude Code skill or Codex instructions so your agent can leave a reminder when you ask.
+- Report a bug or request a feature from the app, with optional app and system details.
+- Review anonymous usage reports or turn them off in Settings.

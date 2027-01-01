@@ -421,6 +421,33 @@ public sealed class SchedulerReviewTests
     }
 
     [Fact]
+    public async Task AnOutputFileAnotherProgramHoldsForAMomentStillGetsItsNewName()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to rename a file that is open");
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Minutely(1, clock.Now.Plus(10), folder);
+        var fakes = new ModelFakes();
+        Task? released = null;
+        fakes.OnCommand = async (_, _, log) =>
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            await File.WriteAllTextAsync(log, "output");
+            var held = Files.Lock(log, TimeSpan.Zero);
+            clock.Now = r.DueAt.Plus(5);
+            released = Task.Run(async () => { await Task.Delay(700); held.Dispose(); }); // longer than a settings write may wait
+            return (23, false);
+        };
+        var file = Seed(folder["reminders.json"], r);
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        await store.Run(r.Id)!;
+        await released!;
+        using var reopened = new ModelFakes().Store(new(file.Path), clock, prefs: On(), home: folder.Path);
+        Assert.Equal("output", File.ReadAllText(reopened.OutputLog(reopened.Reminder(r.Id)!)!));
+    }
+
+    [Fact]
     public async Task TwoInterruptedSeriesAreNamedInOneNote()
     {
         using var folder = new TestFolder();

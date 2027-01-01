@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   windows:
-    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@d3b7b4bae58309f23fa0ed68857644c7565e6213
+    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@eb0b2bc139e391f7427d1941bb545ef8cbb5dadb
     with:
       tests: |
         $env:AGENT_REMINDERS_HOME = Join-Path $env:RUNNER_TEMP 'reminders-windows-tests'
@@ -23,4 +23,4 @@ jobs:
       setup-script: ./setup.iss
       release: ${{ inputs.release == true }}
       update-key: ${{ vars.WINDOWS_UPDATE_PUBLIC_KEY }}
-      feedback-endpoint: ${{ vars.WINDOWS_FEEDBACK_ENDPOINT }}
+      feedback-endpoint: https://roypadina-app-feedback.roypadina.workers.dev
