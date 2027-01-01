@@ -1,0 +1,219 @@
+namespace AgentReminders;
+
+internal sealed partial class Store
+{
+    internal string? ChangeRefusal => File.Failure ?? (File.Busy is null ? null : BusyMessage);
+
+    private bool Apply(IEnumerable<string> ids, string undo, Func<Reminder, Reminder> operation, Why? why = null,
+        EndedBy who = EndedBy.You)
+    {
+        var wanted = ids.ToHashSet(StringComparer.Ordinal);
+        var changed = new List<Reminder>();
+        if (!Change(undo, list =>
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                var r = list[i];
+                if (!wanted.Contains(r.Id)) continue;
+                try
+                {
+                    list[i] = operation(r);
+                    if (list[i] != r) changed.Add(r);
+                }
+                catch (global::AgentReminders.Reminder.Refusal) { }
+            }
+        }, resync: false))
+        {
+            Sync(handle: false);
+            return false;
+        }
+        if (why is { } reason)
+            foreach (var r in changed) Panels.EndReminder(r, who, reason);
+        Sync();
+        return changed.Count > 0;
+    }
+
+    internal bool Snooze(IEnumerable<string> ids, Remind.Option option, EndedBy who = EndedBy.You) =>
+        Snooze(ids, option.Date(clock.Now, Calendar), who);
+
+    internal bool Snooze(IEnumerable<string> ids, DateTimeOffset until, EndedBy who = EndedBy.You)
+    {
+        if (!Apply(ids, "Snooze", r => r.Snoozed(until, Now), Why.Snoozed, who)) return false;
+        Count("snoozed");
+        return true;
+    }
+
+    internal bool Close(IEnumerable<string> ids, ReminderStatus status, EndedBy who = EndedBy.You, bool offerUndo = false)
+    {
+        if (status is not (ReminderStatus.Done or ReminderStatus.Dismissed)) return false;
+        var wanted = ids.ToArray();
+        var title = wanted.Length == 1 ? Reminder(wanted[0])?.Title : null;
+        var failed = wanted.Any(failures.ContainsKey);
+        var done = status == ReminderStatus.Done;
+        if (!Apply(wanted, done ? "Mark as Done" : "Dismiss", r => r.Closed(status, "user", Now),
+                done ? Why.Acted : Why.Dismissed, who)) return false;
+        Count(done ? "done" : "dismissed");
+        if (done) CountActed(failed);
+        if (offerUndo && title is not null)
+        {
+            UndoLine = (done ? "Done: " : "Dismissed: ") + title;
+            undoRevision = revision;
+            undoUntil = Now.Plus(10);
+            Sync(handle: false);
+        }
+        return true;
+    }
+
+    internal bool Reopen(IEnumerable<string> ids) => Apply(ids, "Reopen", r => r.Reopened());
+
+    internal bool Delete(IEnumerable<string> ids)
+    {
+        var wanted = ids.ToHashSet(StringComparer.Ordinal);
+        var deleted = new List<Reminder>();
+        var saved = Change("Delete", list =>
+        {
+            deleted.AddRange(list.Where(r => wanted.Contains(r.Id)));
+            list.RemoveAll(r => wanted.Contains(r.Id));
+        }, resync: false);
+        if (saved)
+            foreach (var r in deleted) Panels.EndReminder(r, EndedBy.You, Why.Resolved);
+        Sync(handle: saved);
+        return saved && deleted.Count > 0;
+    }
+
+    internal bool Pause(DateTimeOffset? until)
+    {
+        PausedUntil = until;
+        var saved = AppMode != Mode.App || TrySetPreference("pausedUntil", until?.Since2001());
+        Sync();
+        return saved;
+    }
+
+    internal void Reveal(string id)
+    {
+        if (Reminder(id) is not { } r) return;
+        Main.Reveal(this, r);
+        Revealed = id;
+        Reveals++;
+        windows.OpenMain();
+        Changed?.Invoke();
+    }
+
+    internal void Edit(string? id = null, Reminder? template = null)
+    {
+        Editing = new(id, template);
+        windows.OpenMain();
+        Changed?.Invoke();
+    }
+
+    internal void EndEdit()
+    {
+        Editing = null;
+        Changed?.Invoke();
+    }
+
+    internal void OpenMain() => windows.OpenMain();
+    internal void ShowInFileExplorer(string path) => windows.ShowInFileExplorer(path);
+    internal void CopyIDs(IEnumerable<string> ids) => windows.Copy(string.Join('\n', ids));
+
+    internal string? Add(Reminder draft)
+    {
+        string? id = null;
+        var saved = Change("New Reminder", list =>
+        {
+            if (list.Count(r => r.Status == ReminderStatus.Scheduled) >= global::AgentReminders.Reminder.MaxScheduled) return;
+            id = global::AgentReminders.Reminder.NewID(list.Select(r => r.Id).ToHashSet(StringComparer.Ordinal));
+            list.Add(draft.ClearAgentMarks() with
+            {
+                Id = id, CreatedAt = Now.WholeSecond(), CreatedBy = "user", Status = ReminderStatus.Scheduled,
+                SnoozedUntil = null, ClosedAt = null, ClosedBy = "", LaunchedAt = null, LaunchedSessionID = null,
+                HandledAt = null, LastRunAt = null, ExitStatus = null,
+            });
+        });
+        if (!saved || id is null) return null;
+        Count("remindersCreated");
+        return id;
+    }
+
+    internal string? Save(Reminder draft)
+    {
+        string? problem = null;
+        Reminder? moved = null;
+        var saved = Change("Edit Reminder", list =>
+        {
+            var i = list.FindIndex(r => r.Id == draft.Id);
+            if (i < 0) { problem = "The reminder is gone."; return; }
+            try
+            {
+                var old = list[i];
+                list[i] = old.Edited(r => draft.KeepingRunState(r) with
+                {
+                    Status = r.Status, ClosedAt = r.ClosedAt, ClosedBy = r.ClosedBy, SnoozedUntil = r.SnoozedUntil,
+                    Repeating = r.Repeating, LaunchedAt = r.LaunchedAt, LaunchedSessionID = r.LaunchedSessionID,
+                    AutomaticRunAt = r.AutomaticRunAt,
+                }, Now, Home);
+                if (old.DueAt != list[i].DueAt) moved = old;
+            }
+            catch (global::AgentReminders.Reminder.Refusal refusal) { problem = refusal.Message; }
+        }, resync: false);
+        if (saved && moved is not null) Panels.EndReminder(moved, EndedBy.You, Why.Resolved);
+        Sync(handle: saved);
+        return saved ? problem : ChangeRefusal;
+    }
+
+    internal bool CanCopyForAgent(string id) => Reminder(id) is not null && global::AgentReminders.CopyForAgent.Accepts(id);
+
+    internal bool CopyForAgent(string id, CopyFeedback feedback = CopyFeedback.Menu)
+    {
+        if (Reminder(id) is not { } r || global::AgentReminders.CopyForAgent.Prompt(r, Now, Binary, Calendar) is not { } prompt)
+            return false;
+        windows.Copy(prompt);
+        (CopiedForAgent, Feedback, copyUntil) = (id, feedback, clock.Now.Plus(2));
+        Panels.Announce("Copied");
+        Sync(handle: false);
+        return true;
+    }
+
+    internal string? OutputLog(Reminder r) => r.LastLogName is { } name && File.RunsDirectory is { } dir
+        && (AppMode == Mode.Fixture || System.IO.File.Exists(Path.Combine(dir, name))) ? Path.Combine(dir, name) : null;
+
+    internal void ShowOutput(string id)
+    {
+        var path = failures.GetValueOrDefault(id)?.Output ?? (Reminder(id) is { } r ? OutputLog(r) : null);
+        if (path is not null) windows.ShowOutput(path);
+    }
+
+    private string ReadSecret(string key)
+    {
+        try { return secrets.Get(key); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException) { return ""; }
+    }
+
+    internal bool SetPhoneSecret(string key, string value)
+    {
+        if (key is not (TokenKey or FallbackKey)) return false;
+        if (AppMode == Mode.App && !secrets.Set(key, value)) return false;
+        if (key == TokenKey) NtfyToken = value;
+        else NtfyFallbackURL = value;
+        Changed?.Invoke();
+        return true;
+    }
+
+    private void Push(Reminder r, PhoneKind kind, Reminder? notice = null)
+    {
+        var settings = Settings;
+        if (AppMode != Mode.App || IsPaused || !settings.Pushes(r)) return;
+        Count("pushes");
+        _ = SendPhone(new(kind, ReminderNotices.Id(notice ?? r), r, settings, NtfyToken, NtfyFallbackURL));
+    }
+
+    private async Task<bool> SendPhone(PhoneEvent message)
+    {
+        try { return await phone.Send(message); }
+        catch (Exception e) when (e is IOException or HttpRequestException or OperationCanceledException) { return false; }
+    }
+
+    internal Task<bool> SendTestPush() => AppMode == Mode.App
+        ? SendPhone(new(PhoneKind.Test, Guid.NewGuid(), null, Settings, NtfyToken, NtfyFallbackURL))
+        : Task.FromResult(false);
+}

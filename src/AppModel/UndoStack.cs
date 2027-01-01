@@ -10,7 +10,7 @@ internal sealed class UndoStack
     internal const int Most = 50;
 
     private readonly List<(string Name, Action Run)> undo = [], redo = [];
-    private bool undoing, redoing;
+    private bool undoing, redoing, retry;
 
     internal bool CanUndo => undo.Count > 0;
     internal bool CanRedo => redo.Count > 0;
@@ -29,13 +29,21 @@ internal sealed class UndoStack
     internal void Undo() => Take(undo, ref undoing);
     internal void Redo() => Take(redo, ref redoing);
 
-    private static void Take(List<(string Name, Action Run)> list, ref bool now)
+    internal void Clear() { undo.Clear(); redo.Clear(); }
+    internal void Retry() => retry = true;
+
+    private void Take(List<(string Name, Action Run)> list, ref bool now)
     {
         if (list.Count == 0) return;
         var last = list[^1];
         list.RemoveAt(list.Count - 1);
         now = true;
         try { last.Run(); }
-        finally { now = false; }
+        finally
+        {
+            now = false;
+            if (retry) list.Add(last);
+            retry = false;
+        }
     }
 }
