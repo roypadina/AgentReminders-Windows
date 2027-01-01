@@ -124,7 +124,7 @@ public sealed class FollowupTests
         else if (!OperatingSystem.IsWindows() && entry == "list-denied")
         {
             var mode = File.GetUnixFileMode(folder["runs"]);
-            File.SetUnixFileMode(folder["runs"], UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+            File.SetUnixFileMode(folder["runs"], UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             try { restarted.Tick(); await restarted.AutomaticDrain; }
             finally { File.SetUnixFileMode(folder["runs"], mode); }
         }
@@ -284,5 +284,235 @@ public sealed class FollowupTests
         model.Update(r => r with { Cwd = share + "worse" });
         Assert.False(model.Save()); // not answered yet: Save asks for itself
         Assert.Empty(store.Reminders);
+    }
+
+    [Theory]
+    [InlineData("delete")]
+    [InlineData("dismiss")]
+    [InlineData("done")]
+    public async Task EarlyRunClosedBeforeResult(string how)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(60) };
+        var gate = new TaskCompletionSource<(string?, string)>();
+        var fake = new ModelFakes { OnLaunch = (_, req) => { req.Confirm?.Invoke(); return gate.Task; } };
+        using var store = fake.Store(Seed(folder, row), clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var run = store.Run(row.Id, shown: row);
+        Assert.NotNull(run);
+        if (how == "delete") Assert.True(store.Delete([row.Id]));
+        else Assert.True(store.Close([row.Id], how == "done" ? ReminderStatus.Done : ReminderStatus.Dismissed));
+        gate.SetResult((null, ""));
+        await run;
+        store.Undo();
+        Assert.Equal(ReminderStatus.Scheduled, store.Reminder(row.Id)?.Status);
+        clock.Now = row.DueAt;
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Equal(new[] { false }, fake.Launches.Select(l => l.Request.Automatic).ToArray());
+    }
+
+    [Fact]
+    public async Task UndoMoveWithOtherFireLaunching()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(60) };
+        var gate = new TaskCompletionSource<(string?, string)>();
+        var fake = new ModelFakes { OnLaunch = (_, req) => { req.Confirm?.Invoke(); return gate.Task; } };
+        using var store = fake.Store(Seed(folder, row), clock, prefs: On(), home: folder.Path);
+        store.Start();
+        Assert.Null(store.Save(row.Id, x => x with { DueAt = clock.Now.Plus(600), Prompt = "Another action" }));
+        clock.Now = row.DueAt.Plus(10);
+        store.Tick();
+        var run = store.Run(row.Id, shown: store.Reminder(row.Id));
+        Assert.NotNull(run);
+        store.Undo();
+        Assert.Equal(row.DueAt, store.Reminder(row.Id)?.DueAt);
+        gate.SetResult((null, ""));
+        await run;
+        await store.AutomaticDrain;
+        Assert.Equal(new[] { "Another action" }, fake.Launches.Select(l => l.Reminder.Prompt).ToArray());
+    }
+
+    [Theory]
+    [InlineData("dismiss")]
+    [InlineData("move")]
+    [InlineData("none")]
+    public async Task SnoozedInterruptionUndo(string how)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock) with { HandledAt = clock.Now };
+        var file = Seed(folder, row);
+        var id = Guid.NewGuid().ToString("D");
+        folder.Write(id, "runs", $"auto-reminders.json-{row.Id}-{row.DueAt.UtcTicks}-{row.FireAt.UtcTicks}.claim");
+        Files.Claim(AgentRun.StartedPath(folder["runs"], id));
+        var fake = new ModelFakes();
+        using var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        Assert.Contains("result", store.Failures[row.Id].Message);
+        Assert.True(store.Snooze([row.Id], clock.Now.Plus(120)));
+        if (how == "dismiss") Assert.True(store.Close([row.Id], ReminderStatus.Dismissed));
+        if (how == "move") Assert.Null(store.Save(row.Id, x => x with { DueAt = clock.Now.Plus(600) }));
+        if (how != "none") store.Undo();
+        Assert.Equal(row.DueAt.Plus(120), store.Reminder(row.Id)?.FireAt);
+        clock.Now = clock.Now.Plus(130);
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Empty(fake.Launches);
+        Assert.Contains(store.PanelDue, x => x.Id == row.Id);
+    }
+
+    [Fact]
+    public async Task RemoteDisappearsBeforeNewSave()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        using var store = new ModelFakes().Store(Seed(folder), clock, home: folder.Path);
+        var exists = folder.Folder("share");
+        var model = new EditorModel(store, new(Template: Row(folder, clock) with { Cwd = exists, DueAt = clock.Now.Plus(60) }))
+        {
+            IsRemote = _ => true, TypingPause = TimeSpan.FromMilliseconds(10),
+            Exists = Directory.Exists,
+        };
+        var told = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        model.FolderChecked += () => told.TrySetResult();
+        Assert.True(model.CanSave);
+        await told.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Directory.Move(exists, folder["no-longer-available"]);
+        Assert.False(model.Save());
+        Assert.Empty(store.Reminders);
+    }
+
+    [Fact]
+    public void RemoteReplacedBeforeSave()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        using var store = new ModelFakes().Store(Seed(folder), clock, home: folder.Path);
+        var bad = OperatingSystem.IsWindows() ? @"\\sample\share\bad" : "/share/bad";
+        var wrong = 0;
+        var model = new EditorModel(store, new(Template: Row(folder, clock) with { Cwd = bad, DueAt = clock.Now.Plus(60) }))
+        {
+            IsRemote = path => path == bad, TypingPause = TimeSpan.FromSeconds(5),
+            Exists = path => { if (path == bad) wrong++; return path == folder.Path; },
+        };
+        Assert.True(model.CanSave);
+        model.Update(r => r with { Cwd = folder.Path });
+        Assert.True(model.Save());
+        Assert.Equal(0, wrong);
+    }
+
+    [Fact]
+    public async Task DueRetriesWhenListingReturns()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120) };
+        var other = row with { Id = "bbbb2222", SnoozedUntil = clock.Now.Plus(180) };
+        var file = Seed(folder, row, other);
+        folder.Write(Guid.NewGuid().ToString("D"), "runs", $"auto-reminders.json-{other.Id}-{other.DueAt.UtcTicks}-{other.DueAt.UtcTicks}.claim");
+        var fake = new ModelFakes();
+        using var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        clock.Now = clock.Now.Plus(180);
+        var mode = File.GetUnixFileMode(folder["runs"]);
+        try
+        {
+            File.SetUnixFileMode(folder["runs"], UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            store.Tick();
+            await store.AutomaticDrain;
+            Assert.Empty(fake.Launches);
+            Assert.All(file.Load().Reminders, r => Assert.Null(r.HandledAt));
+            Assert.Equal(2, store.PanelDue.Count());
+        }
+        finally { File.SetUnixFileMode(folder["runs"], mode); }
+        store.Tick();
+        await store.AutomaticDrain;
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Equal(new[] { row.Id, other.Id }, fake.Launches.Select(x => x.Reminder.Id).ToArray());
+    }
+
+    /// <summary>Whatever happens in between: Undo and Redo launch nothing, and a planned time that had its run never runs by itself again.</summary>
+    [Fact]
+    public async Task NoOrderOfActionsRunsAPlannedTimeTwice()
+    {
+        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 12];
+        var (byItself, undone) = (0, 0);
+        for (var seed = 0; seed < 200; seed++)
+        {
+            var random = new Random(seed);
+            using var folder = new TestFolder();
+            var clock = new Clock();
+            var gate = new TaskCompletionSource<(string?, string)>();
+            var ran = new HashSet<(DateTimeOffset, string)>();
+            var story = new List<string>();
+            string? wrong = null;
+            ((DateTimeOffset, string) What, bool Automatic, bool Snoozed)? now = null;
+            var fake = new ModelFakes();
+            fake.OnLaunch = async (r, request) =>
+            {
+                request.Confirm?.Invoke();
+                if (request.RunID is { } id && request.Automatic) Files.Claim(AgentRun.StartedPath(folder["runs"], id));
+                story.Add($"{(request.Automatic ? "RAN BY ITSELF" : "RAN")} {(r.DueAt - DateTimeOffset.UnixEpoch).TotalSeconds % 10000:0.##} {r.Prompt}");
+                if (request.Automatic) byItself++;
+                if (request.Automatic && ran.Contains((r.DueAt, r.Prompt))) wrong ??= "twice";
+                now = ((r.DueAt, r.Prompt), request.Automatic, false);
+                var result = await gate.Task;
+                if (result.Item1 is null && now?.Snoozed == false) ran.Add((r.DueAt, r.Prompt));
+                now = null;
+                return result;
+            };
+            var row = Row(folder, clock) with { DueAt = clock.Now.Plus(60) };
+            var file = Seed(folder, row);
+            var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
+            store.Start();
+            for (var step = 0; step < 40 && wrong is null; step++)
+            {
+                var launches = fake.Launches.Count;
+                var action = often[random.Next(often.Length)];
+                story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart" }[action]);
+                switch (action)
+                {
+                    case 0: _ = store.Run(row.Id, shown: store.Reminder(row.Id)); break;
+                    case 1: store.Save(row.Id, r => r with { DueAt = clock.Now.Plus(random.Next(1, 200) + step / 100.0) }); break; // never the same time twice
+                    case 2: store.Save(row.Id, r => r with { Prompt = $"Prompt {step}" }); break;
+                    case 3: store.Delete([row.Id]); break;
+                    case 4: store.Close([row.Id], ReminderStatus.Dismissed); break;
+                    case 5: store.Close([row.Id], ReminderStatus.Done); break;
+                    case 6 or 7:
+                        if (action == 6) store.Undo(); else store.Redo();
+                        undone++;
+                        if (launches != fake.Launches.Count) wrong = "launched by Undo";
+                        break;
+                    case 8 or 9:
+                        var ended = gate;
+                        gate = new();
+                        ended.SetResult((action == 8 ? null : "Example failure", ""));
+                        for (var i = 0; i < 20; i++) await Task.Yield();
+                        break;
+                    case 10:
+                        if (!store.Snooze([row.Id], clock.Now.Plus(random.Next(10, 90)))) break;
+                        ran.Clear(); // the user asks for it once more
+                        if (now is { } running) now = running with { Snoozed = true };
+                        break;
+                    case 11: clock.Now = clock.Now.Plus(random.Next(1, 90)); store.Tick(); break;
+                    default:
+                        store.Dispose(); // what ran never comes back; only an automatic run left its mark
+                        if (now is { Automatic: true, Snoozed: false } lost) ran.Add(lost.What);
+                        (now, gate) = (null, new());
+                        store = fake.Store(new(file.Path, lockWait: TimeSpan.Zero), clock, prefs: On(), home: folder.Path);
+                        store.Start();
+                        break;
+                }
+            }
+            store.Dispose();
+            Assert.True(wrong is null, $"{wrong}, seed {seed}: {string.Join(", ", story)}");
+        }
+        Assert.True(byItself > 50 && undone > 500, $"{byItself} {undone}");
     }
 }

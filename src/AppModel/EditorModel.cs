@@ -72,11 +72,13 @@ internal sealed class EditorModel
     internal event Action? FolderChecked;
     private readonly Dictionary<string, (bool Exists, long At)> remoteFolders = new(StringComparer.OrdinalIgnoreCase);
     private string? asked;
+    private bool saving;
 
     private bool FolderExists(string path)
     {
         if (!IsRemote(path)) return Exists(path);
         var known = remoteFolders.TryGetValue(path, out var folder);
+        if (saving && !known) return Answered(path, Exists(path));
         // A missing one may be there by now.
         if (asked != path && (!known || !folder.Exists && Environment.TickCount64 - folder.At > 5000)) _ = Ask(asked = path);
         return !known || folder.Exists;
@@ -92,11 +94,12 @@ internal sealed class EditorModel
         FolderChecked?.Invoke();
     }
 
-    private void Answered(string path, bool exists)
+    private bool Answered(string path, bool exists)
     {
         remoteFolders[path] = (exists, Environment.TickCount64);
         asked = null;
         savedProblems = null;
+        return exists;
     }
 
     private static bool OnNetwork(string path)
@@ -266,8 +269,15 @@ internal sealed class EditorModel
     internal bool Save()
     {
         triedSave = true;
-        _ = Problems; // asks for the folder
-        if (asked is { } folder) Answered(folder, Exists(folder));
+        remoteFolders.Clear(); // an answer from before may no longer hold
+        asked = null;
+        saving = true;
+        try { return SaveChecked(); }
+        finally { saving = false; }
+    }
+
+    private bool SaveChecked()
+    {
         if (request.ReminderID is { } id)
         {
             if (store.ChangesOff) { Refusal = store.ChangeRefusal; return false; }

@@ -11,6 +11,7 @@ internal sealed partial class Store
     }
     private readonly Queue<AutomaticClaim> automaticQueue = new();
     private readonly Dictionary<string, Reminder> interrupted = [];
+    private readonly List<Reminder> setAside = []; // closed or moved since; Undo can bring them back, so their claims stay until the app ends
     private readonly HashSet<string> spentClaims = [];
 
     internal bool RunningAutomatically(string id) => Reminder(id) is { } r && WaitingForTurn(r);
@@ -37,13 +38,16 @@ internal sealed partial class Store
             .ToLookup(entry => entry.Time, entry => entry.file, StringComparer.Ordinal);
     }
 
-    private void ReleaseTime(Reminder notice)
+    private void ReleaseTimes(params IEnumerable<Reminder> notices)
     {
-        if (ClaimPath(notice) is not { } path) return;
         ILookup<string, string>? claims = null;
-        try { claims = ClaimsByTime(Path.GetDirectoryName(path)!); }
-        catch (Exception error) when (PreferenceProblem(error)) { }
-        foreach (var file in claims?[PlannedTime(path)] ?? [path]) DeleteClaim(file);
+        foreach (var notice in notices)
+        {
+            if (ClaimPath(notice) is not { } path) continue;
+            try { claims ??= ClaimsByTime(Path.GetDirectoryName(path)!); }
+            catch (Exception error) when (PreferenceProblem(error)) { }
+            foreach (var file in claims?[PlannedTime(path)] ?? [path]) DeleteClaim(file);
+        }
     }
 
     /// <summary>A run of this planned time started before the app ended, and it was snoozed since: nobody knows how far it came.</summary>
@@ -86,7 +90,7 @@ internal sealed partial class Store
             if (Reminder(id) is { Status: ReminderStatus.Scheduled } current && current.DueAt == old.DueAt) continue;
             interrupted.Remove(id);
             failures.Remove(id);
-            ReleaseTime(old);
+            setAside.Add(old);
         }
         foreach (var r in Reminders)
         {
@@ -184,7 +188,7 @@ internal sealed partial class Store
                 Panels.EndReminder(old, EndedBy.Rule, Why.Replaced);
                 if (interrupted.Remove(r.Id, out var cut))
                 {
-                    ReleaseTime(cut);
+                    ReleaseTimes(cut);
                     cutOff.Add(r.Title);
                 }
             }

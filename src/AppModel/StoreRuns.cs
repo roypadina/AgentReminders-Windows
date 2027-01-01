@@ -97,7 +97,8 @@ internal sealed partial class Store
     private readonly Dictionary<string, RunResult> pendingResults = [];
     private readonly Dictionary<string, Guid> pendingNotes = [];
     private string? heldNews;
-    private readonly List<Reminder> ranBeforeEdit = []; // edited while it ran: Undo may bring it back
+    private readonly Dictionary<string, Reminder> running = [];
+    private readonly HashSet<(string, DateTimeOffset)> ran = []; // the planned times that had a run: Undo may bring one back
 
     internal bool ResultPending(string id) => pendingResults.ContainsKey(id);
     internal string? PendingResultMessage(string id) => pendingResults.GetValueOrDefault(id) is not { } result ? null :
@@ -133,6 +134,7 @@ internal sealed partial class Store
         var oldFailure = failures.GetValueOrDefault(id);
         failures.Remove(id);
         launching.Add(id);
+        running[id] = notice;
         if (command) commandRuns.Add(id);
         Sync(handle: false);
         try
@@ -149,8 +151,7 @@ internal sealed partial class Store
                 log = Path.Combine(folder, name);
                 if (disposed)
                 {
-                    launching.Remove(id);
-                    commandRuns.Remove(id);
+                    EndRun(id);
                     return "Agent Reminders is closing.";
                 }
                 var ran = await commands.Run(plan.Command, plan.Cwd, log, () =>
@@ -170,8 +171,7 @@ internal sealed partial class Store
         }
         catch (AutomaticRunDeferred)
         {
-            launching.Remove(id);
-            commandRuns.Remove(id);
+            EndRun(id);
             if (oldFailure is not null) failures[id] = oldFailure;
             throw;
         }
@@ -188,6 +188,7 @@ internal sealed partial class Store
         var result = new RunResult(notice, session, start, clock.Now, automatic, status, failure, planError,
             log is not null && System.IO.File.Exists(log) ? log : null, warning);
         pendingResults[id] = result;
+        if (failure is null || status is not null) ran.Add((id, notice.DueAt));
         var saved = SaveRunResult(result);
         if (!disposed)
         {
@@ -196,6 +197,13 @@ internal sealed partial class Store
             Sync(handle: saved);
         }
         return failure ?? (saved ? null : ChangeRefusal ?? PendingResultMessage(id));
+    }
+
+    private void EndRun(string id)
+    {
+        launching.Remove(id);
+        running.Remove(id);
+        commandRuns.Remove(id);
     }
 
     private void RetryRunResults()
@@ -246,15 +254,13 @@ internal sealed partial class Store
         }, resync: false)) return false;
 
         pendingResults.Remove(id);
-        launching.Remove(id);
-        commandRuns.Remove(id);
-        if (interrupted.Remove(id, out var old)) ReleaseTime(old);
+        EndRun(id);
+        if (interrupted.Remove(id, out var old)) ReleaseTimes(old);
         ReleaseClaim(notice);
         if (disposed) return true;
         if (pendingNotes.Remove(id, out var note)) Panels.ClearNote(note);
 
         foreach (var (_, mark) in marks) Panels.ShowMark(outcome!, mark);
-        if (changedAction && failure is null) ranBeforeEdit.Add(notice);
         if (changedAction) // Sync shows it, after a pause when alerts are paused.
             heldNews = Look.Join("\n", heldNews, failure is null ? $"{notice.Title} ran before the reminder was edited."
                 : $"{notice.Title} failed before the reminder was edited. {failure}", warning);
