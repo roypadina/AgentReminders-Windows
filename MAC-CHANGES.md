@@ -5,9 +5,9 @@ Twin compares against `87b107d6d74db0869fed3ecab18ec9e49af64541`. The maintainer
 
 | What | Mac | Date | State |
 |---|---|---|---|
-| Choose when the update pop-up appears | – | 2027-01-01 | to do |
-| See what's new in all missed versions together | – | 2027-01-01 | to do |
-| Drag pop-ups to move them | – | 2027-01-01 | to do |
+| Choose when the update pop-up appears | – | 2027-01-01 | done `79b36b6` |
+| See what's new in all missed versions together | – | 2027-01-01 | done `79b36b6` |
+| Drag pop-ups to move them | – | 2027-01-01 | done `79b36b6` |
 | Ghostex session launcher | – | 2027-01-01 | not for Windows: the session launcher is macOS-only |
 | iTerm2 launcher | – | 2027-01-01 | not for Windows: iTerm2 runs on macOS |
 | Ghostty launcher | – | 2027-01-01 | not for Windows: the Mac launcher depends on macOS terminal integration |
@@ -25,3 +25,6 @@ Twin compares against `87b107d6d74db0869fed3ecab18ec9e49af64541`. The maintainer
 | The ntfy token stays with its server; the demo and a second damaged file lose nothing | `371137a` | 2027-01-01 | done `c4baf63` |
 | Removing the agent setup leaves the user's own files and text | `0f8a45a` | 2027-01-01 | done `ec667a8` |
 | The smaller faults: clipboard, line ends, a full disk, old output, typing | `0a66992` | 2027-01-01 | done `30bb3d6` |
+| One text for agents on both systems: Codex in its sandbox and its own session, no empty `AGENTS.md` | `97355e0` | 2027-01-01 | done `9755dcd` |
+| One run for one planned time, also after Undo, an edit or a move while it runs; such a run is one of its `--times` | `ad0fb1f`, `8ff4127`, `c98ff34` | 2027-01-01 | done `9755dcd` |
+| A new reminder shows no problem before something is typed | `2fa57c4` | 2027-01-01 | done `30bb3d6` |
