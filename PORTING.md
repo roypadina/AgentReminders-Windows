@@ -34,6 +34,13 @@ Agent Reminders for Windows is a second app in C# that behaves and looks like th
 - Start programs with `ProcessStartInfo.ArgumentList`. Text that an agent wrote never becomes a program, an option, a folder that was not checked, a file name or a log line of its own, and never passes through a shell. The one exception is the command of a command reminder, which is meant to be one.
 - Secrets: `ISecretStore`. Never in a log, an error, an argument or a stored file.
 
+## Different on purpose
+- Without the lock nothing is written: the Mac goes on without it. A busy file refuses one change, not all until restart.
+- A launch has worked when the agent started, not when a window opened: `agent-run` says so in the run folder.
+- A prompt too long for a Windows command line goes as "Read <file> and act on it".
+- Prompt and command files: a byte order mark is dropped and UTF-16 with a mark is read, because Windows PowerShell 5.1 writes both.
+- With `AGENT_REMINDERS_HOME` or `AGENT_REMINDERS_STORE` set, the app runs nothing by itself and takes no own commands from the settings.
+
 ## Tests
 - xunit v3. One file per Swift test file, same test names in C# case, every assertion kept. What cannot apply is listed at the top of the file with the reason. A test is never weakened to pass.
 - Vectors: `Vector.Cases("cli")`. They are written by the Swift tests; never edit them here.
