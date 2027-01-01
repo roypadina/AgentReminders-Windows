@@ -1,0 +1,24 @@
+name: Twin
+
+# What moved on in the Mac app since the pinned commit (external/AgentReminders). See AGENTS.md. Not a required check.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  twin:
+    uses: roypadina/PadinaDesignSystem/.github/workflows/twin.yml@d3b7b4bae58309f23fa0ed68857644c7565e6213
+    with:
+      repo: roypadina/AgentReminders
+      seen: external/AgentReminders
+      shared: shared.txt
+      answers: MAC-CHANGES.md
+      since: 87b107d6d74db0869fed3ecab18ec9e49af64541 # never move it: that would hide changes
+      code: Sources

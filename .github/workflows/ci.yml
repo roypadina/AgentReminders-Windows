@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      TESTINGPLATFORM_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Set fixture folders
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'reminders-ci'
+          $null = New-Item -ItemType Directory -Path $fixture
+          "AGENT_REMINDERS_HOME=$fixture" >> $env:GITHUB_ENV
+          "SCREENS_DIR=$(Join-Path $env:RUNNER_TEMP 'screens')" >> $env:GITHUB_ENV
+
+      - name: Build
+        shell: pwsh
+        # Until the app itself is here: the parts without a window.
+        run: |
+          if (Test-Path src/App/Program.cs) { dotnet build AgentReminders.slnx -v q } else { dotnet build tests/Core -v q; dotnet build tests/AppModel -v q; dotnet build src/Cli -v q }
+
+      - name: Core tests
+        run: dotnet run --project tests/Core --no-build
+
+      - name: App model tests
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/AppModel --no-build
+
+      - name: Windows tests and pictures
+        if: ${{ !cancelled() && hashFiles('src/App/Program.cs') != '' }}
+        run: dotnet run --project tests/Windows --no-build
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && hashFiles('src/App/Program.cs') != '' }}
+        with:
+          name: windows-pictures
+          path: ${{ env.SCREENS_DIR }}
+          if-no-files-found: error

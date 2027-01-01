@@ -1,0 +1,43 @@
+name: Agents
+
+on:
+  # by hand until the app is complete
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refusal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: ./tests/Agents/refusal.ps1
+
+  agents:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - shell: pwsh
+        run: ./tests/Agents/refusal.ps1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check the bundled command from four shells and agent setup
+        shell: pwsh
+        run: |
+          $env:AGENT_REMINDERS_HOME = Join-Path ([IO.Path]::GetTempPath()) "reminder tests $([Guid]::NewGuid().ToString('N'))"
+          $null = [IO.Directory]::CreateDirectory($env:AGENT_REMINDERS_HOME)
+          try { ./tests/Agents/agents.ps1 }
+          finally { Remove-Item -LiteralPath $env:AGENT_REMINDERS_HOME -Force -Recurse }

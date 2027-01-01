@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes to Agent Reminders for Windows are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- Schedule one-time or recurring reminders from the Windows tray or the command line.
+- Snooze, dismiss or mark reminders done from a pop-up. Copy a reminder into an agent session you already have open.
+- Resume Claude Code or Codex with a saved prompt, start a new session, or run a PowerShell command. Choose which reminders can run automatically in Settings.
+- Send selected reminders to your phone with ntfy.
+- Install the Claude Code skill or Codex instructions so your agent can leave a reminder when you ask.

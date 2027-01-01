@@ -1,0 +1,25 @@
+name: Windows app
+
+on:
+  # by hand until the app is complete
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Build the setup of a release
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@d3b7b4bae58309f23fa0ed68857644c7565e6213
+    with:
+      tests: |
+        $env:AGENT_REMINDERS_HOME = Join-Path $env:RUNNER_TEMP 'reminders-windows-tests'
+        dotnet run --project tests/Windows
+      publish: ./publish.ps1
+      setup-script: ./setup.iss
+      release: ${{ inputs.release == true }}
+      update-key: ${{ vars.WINDOWS_UPDATE_PUBLIC_KEY }}
+      feedback-endpoint: ${{ vars.WINDOWS_FEEDBACK_ENDPOINT }}

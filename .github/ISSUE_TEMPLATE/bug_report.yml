@@ -1,0 +1,38 @@
+name: Bug report
+description: Something isn't working in Agent Reminders for Windows
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Use made-up reminder text and paths, and leave out session IDs, tokens and phone topics.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Set a reminder called “Check the sample”
+        2. Open the tray panel when it is due
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 x64"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Agent Reminders for Windows version and install method
+      placeholder: "0.7.0, built from source"
+    validations:
+      required: true
