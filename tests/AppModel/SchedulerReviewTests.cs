@@ -725,4 +725,214 @@ public sealed class SchedulerReviewTests
         Assert.Equal(!changed, saved.Auto);
         if (changed) Assert.Equal(EditorModel.ReloadMessage, editor.Refusal);
     }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, 23)]
+    [InlineData(2, 0)]
+    [InlineData(2, 23)]
+    public async Task QueuedRepeatUsesTheLatestSlotOnce(int left, int exit)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var first = Session(1, clock.Now.Plus(-1));
+        var next = Session(2, clock.Now) with
+        {
+            Action = ReminderAction.Command, Cwd = folder.Path, Command = "test",
+            Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: left),
+        };
+        var file = Seed(folder["reminders.json"], first, next);
+        var newest = next.DueAt.Plus(60);
+        var claims = new List<string>();
+        var logs = new List<string>();
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes
+        {
+            OnLaunch = (_, _) => release.Task,
+            OnCommand = (_, _, log) =>
+            {
+                claims.AddRange(Directory.GetFiles(folder["runs"], "*.claim"));
+                logs.Add(log);
+                File.WriteAllText(log, "Test output");
+                return Task.FromResult((exit, false));
+            }
+        };
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        Assert.True(store.RunningAutomatically(next.Id));
+        clock.Now = clock.Now.Plus(65);
+        store.Tick();
+        release.SetResult((null, ""));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        store.Tick();
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        var ran = Assert.Single(file.Load().Reminders, r => r.Id == next.Id);
+        Assert.Equal(newest, ran.DueAt);
+        Assert.Equal(exit, ran.ExitStatus);
+        Assert.EndsWith(FormattableString.Invariant($"-{newest.UtcTicks}-{newest.UtcTicks}.claim"), Assert.Single(claims));
+        Assert.Empty(Directory.GetFiles(folder["runs"], "*.claim"));
+        Assert.Equal(store.OutputLog(ran), Assert.Single(logs));
+        Assert.Equal("Test output", File.ReadAllText(store.OutputLog(ran)!));
+    }
+
+    [Theory]
+    [InlineData("unchanged")]
+    [InlineData("snoozed")]
+    [InlineData("moved")]
+    public async Task RunNowExplainsAWaitingTurnAndRunsARescheduledFire(string change)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var first = Session(1, clock.Now.Plus(-1));
+        var next = Session(2, clock.Now) with { Cwd = folder.Path };
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes
+        {
+            OnLaunch = (r, _) => r.Id == first.Id ? release.Task : Task.FromResult<(string?, string)>((null, ""))
+        };
+        using var store = fakes.Store(Seed(null, first, next), clock, prefs: On(), home: folder.Path);
+        store.Start();
+        Assert.True(store.RunningAutomatically(next.Id));
+        if (change == "snoozed") Assert.True(store.Snooze([next.Id], clock.Now.Plus(300)));
+        if (change == "moved") Assert.Null(store.Save(next.Id, r => r with { DueAt = clock.Now.Plus(300) }));
+        var shown = store.Reminder(next.Id)!;
+        var entry = Assert.Single(Menus.Reminder(store, shown), item => item.Kind == ActionKind.Run);
+        var button = NotificationContent.RunButton(store, shown);
+        Assert.Equal(change != "unchanged", entry.Enabled);
+        Assert.Equal(change != "unchanged", button.Enabled);
+        if (change == "unchanged") Assert.Contains("after the one before it", entry.Title);
+        var run = store.Run(next.Id, shown: shown);
+        var explained = fakes.Announcements.Any(a => a.Contains("It Runs by Itself", StringComparison.OrdinalIgnoreCase));
+        release.SetResult((null, ""));
+        if (run is not null) await run.WaitAsync(TimeSpan.FromSeconds(3));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        if (change == "unchanged")
+        {
+            Assert.Null(run);
+            Assert.Single(fakes.Launches, call => call.Reminder.Id == next.Id);
+            Assert.True(explained);
+        }
+        else
+        {
+            Assert.NotNull(run);
+            var actual = Assert.Single(fakes.Launches, call => call.Reminder.Id == next.Id);
+            Assert.False(actual.Request.Automatic);
+            Assert.Equal(shown.FireAt, actual.Reminder.FireAt);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UndoRestoresTheWaitingFireAfterSnooze(bool drained)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var first = Session(1, clock.Now.Plus(-1));
+        var next = Session(2, clock.Now);
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes
+        {
+            OnLaunch = (r, _) => r.Id == first.Id ? release.Task : Task.FromResult<(string?, string)>((null, ""))
+        };
+        using var store = fakes.Store(Seed(folder["reminders.json"], first, next), clock, prefs: On());
+        store.Start();
+        Assert.True(store.Snooze([next.Id], clock.Now.Plus(300)));
+        if (drained)
+        {
+            release.SetResult((null, ""));
+            await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        store.Undo();
+        Assert.Null(store.Reminder(next.Id)?.SnoozedUntil);
+        if (!drained) release.SetResult((null, ""));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Single(fakes.Launches, call => call.Reminder.Id == next.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestartRecoversOnlyTheSameFireWithItsCurrentAutoFlag(bool snooze)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var first = Session(1, clock.Now.Plus(-1));
+        var row = Session(2, clock.Now);
+        var file = Seed(folder["reminders.json"], first, row);
+        var release = new TaskCompletionSource<(string?, string)>();
+        using var before = new ModelFakes { OnLaunch = (_, _) => release.Task }.Store(file, clock, prefs: On());
+        before.Start();
+        Assert.True(before.RunningAutomatically(row.Id));
+        if (snooze) Assert.True(before.Snooze([row.Id], clock.Now.Plus(60)));
+        else file.Mutate(data => data.Reminders = [data.Reminders[0], data.Reminders[1] with { Auto = false }]);
+        before.Dispose();
+
+        var fakes = new ModelFakes();
+        using var after = fakes.Store(new(file.Path), clock, prefs: On());
+        if (snooze) clock.Now = clock.Now.Plus(60);
+        after.Start();
+        await after.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        if (snooze)
+        {
+            var actual = Assert.Single(fakes.Launches, call => call.Reminder.Id == row.Id);
+            Assert.Equal(clock.Now, actual.Reminder.FireAt);
+        }
+        else
+        {
+            Assert.Empty(fakes.Launches);
+            Assert.False(after.Failures[row.Id].Automatic);
+        }
+    }
+
+    [Fact]
+    public async Task IdleDailyMaintenancePrunesOldSessionFilesAsWellAsLogs()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var file = Seed(folder["reminders.json"]);
+        var log = folder.Write("Old log", "runs", "abcd0001-101.log");
+        var prompt = folder.Write("Old prompt", "runs", Guid.NewGuid().ToString("D") + ".prompt.md");
+        var old = DateTime.UtcNow.AddDays(-9);
+        File.SetLastWriteTimeUtc(log, old);
+        File.SetLastWriteTimeUtc(prompt, old);
+        using var store = new ModelFakes().Store(file, clock);
+        store.Start();
+        var timeout = System.Diagnostics.Stopwatch.StartNew();
+        while ((File.Exists(log) || File.Exists(prompt)) && timeout.Elapsed < TimeSpan.FromSeconds(3))
+            await Task.Delay(10);
+        Assert.False(File.Exists(log), "The idle maintenance pass must have run.");
+        Assert.False(File.Exists(prompt), "The same maintenance pass must prune old session prompts.");
+    }
+
+    [Fact]
+    public async Task UndoOfATitleEditDoesNotRearmAReleasedTurn()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var first = Session(1, clock.Now.Plus(-1));
+        var next = Session(2, clock.Now) with { Cwd = folder.Path };
+        var file = Seed(null, first, next);
+        var prefs = On();
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => release.Task };
+        using var store = fakes.Store(file, clock, prefs: prefs);
+        store.Start();
+        Assert.True(store.RunningAutomatically(next.Id));
+        Assert.Null(store.Save(next.Id, r => r with { Title = "Edited" }));
+        clock.Now = clock.Now.Plus(5);
+        prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, false);
+        release.SetResult((null, ""));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(store.RunningAutomatically(next.Id));
+
+        prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, true);
+        store.Undo();
+        store.Tick();
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        var saved = store.Reminder(next.Id);
+        Assert.Equal(next.Title, saved?.Title);
+        Assert.Equal(clock.Now, saved?.HandledAt);
+        Assert.Single(fakes.Launches);
+    }
 }

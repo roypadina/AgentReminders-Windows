@@ -26,7 +26,8 @@ internal static class NotificationContent
     // Compare both the saved and effective actions: a late rule can change what a click runs.
     internal static bool Matches(Reminder shown, Reminder? current, ActionKind kind) =>
         current is not null && shown.Id == current.Id && shown.DueAt == current.DueAt && shown.FireAt == current.FireAt &&
-        shown.Status == current.Status && (kind is not (ActionKind.Run or ActionKind.StartNewSession or ActionKind.Done or ActionKind.Dismiss)
+        shown.Status == current.Status &&
+        (kind is not (ActionKind.Run or ActionKind.StartNewSession) || shown.Notes == current.Notes) && (kind is not (ActionKind.Run or ActionKind.StartNewSession or ActionKind.Done or ActionKind.Dismiss)
             || shown.Title == current.Title && ActionOf(shown) == ActionOf(current) && ActionOf(shown.Effective) == ActionOf(current.Effective));
 
     private static (ReminderAction, string, string, string?, string?, AgentKind, string?, bool) ActionOf(Reminder r) =>
@@ -113,13 +114,16 @@ internal static class NotificationContent
     {
         var run = r.Effective;
         var command = run.Action == ReminderAction.Command;
-        var busy = store.Launching.Contains(r.Id) || store.RunningAutomatically(r.Id);
+        var active = store.Launching.Contains(r.Id);
+        var waiting = !active && store.WaitingForTurn(r);
+        var busy = active || waiting;
         var failed = store.Failures.ContainsKey(r.Id);
         var again = command ? "Run Again" : "Try Again";
-        var starting = store.ResultPending(r.Id) ? "Saving result…" : command ? "Running…" : "Starting…";
+        var starting = store.ResultPending(r.Id) ? "Saving result…" : waiting ? "Runs after the one before it" : command ? "Running…" : "Starting…";
         var shortLabel = busy ? starting : failed ? again : Look.Primary(run, shortTitle: true);
         return new(shortTitle ? shortLabel : busy ? starting : failed ? again : Look.Primary(run), ActionKind.Run,
-            !store.ChangesOff && !busy, busy, shortLabel, prominent, $"{Look.Primary(run)}: {Look.Context(run, store.Home)}");
+            !store.ChangesOff && !busy, busy, shortLabel, prominent,
+            waiting ? "This reminder will run after the one before it." : $"{Look.Primary(run)}: {Look.Context(run, store.Home)}");
     }
 
     private static CardContent Ran(Store store, Reminder r, bool oneLine, bool hairline)

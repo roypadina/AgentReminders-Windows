@@ -27,19 +27,23 @@ internal sealed class UndoStack
         if (list.Count > Most) list.RemoveAt(0);
     }
 
-    internal void Undo() => Take(undo, ref undoing);
-    internal void Redo() => Take(redo, ref redoing);
+    internal bool Undo() => Take(undo, ref undoing);
+    internal bool Redo() => Take(redo, ref redoing);
 
     internal void Clear() { undo.Clear(); redo.Clear(); }
     internal void Retry() => retry = true;
 
-    private void Take(List<(string Name, Action Run)> list, ref bool now)
+    private bool Take(List<(string Name, Action Run)> list, ref bool now)
     {
-        if (list.Count == 0) return;
+        if (list.Count == 0) return false;
         var last = list[^1];
         list.RemoveAt(list.Count - 1);
         now = true;
-        try { last.Run(); }
+        try
+        {
+            last.Run();
+            return retry;
+        }
         finally
         {
             now = false;

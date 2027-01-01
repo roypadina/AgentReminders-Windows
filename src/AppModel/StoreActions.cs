@@ -4,6 +4,13 @@ internal sealed partial class Store
 {
     internal string? ChangeRefusal => File.Failure ?? (File.Busy is null ? null : File.Denied ?? BusyMessage);
 
+    private void ShowBusyAction()
+    {
+        if (File.Busy is null) return;
+        Panels.ShowNote("Nothing Changed", File.Denied ?? BusyMessage);
+        NotifyChanged();
+    }
+
     private bool Apply(IEnumerable<string> ids, string undo, Func<Reminder, Reminder> operation, Why? why = null,
         EndedBy who = EndedBy.You, IReadOnlyList<Reminder>? shown = null, ActionKind kind = ActionKind.None)
     {
@@ -32,6 +39,7 @@ internal sealed partial class Store
             global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id));
         }, resync: false))
         {
+            ShowBusyAction();
             Sync(handle: false);
             return false;
         }
@@ -106,6 +114,7 @@ internal sealed partial class Store
         if (File.Path is null) return true;
         Now = clock.Now;
         var loaded = Load(observe: started);
+        if (!loaded) ShowBusyAction();
         Sync(handle: false);
         return loaded;
     }

@@ -177,4 +177,32 @@ public sealed class EditorReviewTests
         Assert.Contains("changed elsewhere", store.UndoRefusal);
         Assert.Null(store.UndoLine);
     }
+
+    [Theory]
+    [InlineData("tray")]
+    [InlineData("editor")]
+    [InlineData("selection")]
+    public async Task RunRefusesUnseenNotes(string source)
+    {
+        var clock = new Clock();
+        using var folder = new TestFolder();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now, clock.Now, "user")
+        { Action = ReminderAction.New, Auto = false, Prompt = "Original prompt", Cwd = folder.Path };
+        var file = new ReminderStore(folder["reminders.json"], lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock);
+        store.Start();
+        var shown = store.Reminder(row.Id)!;
+        var model = new EditorModel(store, new(row.Id));
+        file.Mutate(data => data.Reminders = [shown with { Notes = "Unseen notes" }]);
+        var ran = source switch
+        {
+            "editor" => await model.RunNow(),
+            "tray" => await store.Panels.InvokeTray(shown, new("Run Now", ActionKind.Run)),
+            _ => store.Run(row.Id) is { } run && await run is null,
+        };
+        Assert.False(ran);
+        Assert.Empty(fakes.Launches);
+    }
 }

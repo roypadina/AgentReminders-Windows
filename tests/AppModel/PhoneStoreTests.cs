@@ -129,4 +129,39 @@ public sealed class PhoneStoreTests
         Assert.Equal(PhoneKind.Test, fakes.Pushes[^1].Kind);
         Assert.Null(fakes.Pushes[^1].Reminder);
     }
+
+    [Theory]
+    [InlineData(false, "off")]
+    [InlineData(true, "off")]
+    [InlineData(false, "deleted")]
+    [InlineData(true, "deleted")]
+    [InlineData(false, "on")]
+    [InlineData(true, "on")]
+    public async Task ChangedRunHonorsTheCurrentPhoneFlag(bool failed, string change)
+    {
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now, clock.Now, "user")
+        { Action = ReminderAction.New, Auto = true, Prompt = "Original prompt", Push = true };
+        var file = new ReminderStore(null, lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => release.Task };
+        var prefs = Prefs.Memory((LaunchSettings.Key.AllowAutomaticRuns, true));
+        prefs.Set(LaunchSettings.Key.NtfyTopic, "test-topic");
+        using var store = fakes.Store(file, clock, prefs: prefs);
+        store.Start();
+        file.Mutate(data => data.Reminders = change == "deleted" ? [] : [row with
+        {
+            Prompt = "New prompt", Push = change == "on", HandledAt = clock.Now,
+        }]);
+        release.SetResult((failed ? "Test failure" : null, ""));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        if (change == "on")
+        {
+            var push = Assert.Single(fakes.Pushes);
+            Assert.Equal(failed ? PhoneKind.Failed : PhoneKind.Ran, push.Kind);
+            Assert.Equal(row.Prompt, push.Reminder?.Prompt);
+        }
+        else Assert.DoesNotContain(fakes.Pushes, p => p.Kind is PhoneKind.Ran or PhoneKind.Failed);
+    }
 }

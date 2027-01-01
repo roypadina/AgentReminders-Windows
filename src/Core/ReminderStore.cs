@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace AgentReminders;
 
 /// <summary>reminders.json, shared by the app and CLI. Read and replace the whole file under reminders.lock.</summary>
@@ -7,7 +9,7 @@ internal sealed class ReminderStore
 
     private readonly Lock gate = new();
     private readonly bool repair;
-    private readonly TimeSpan lockWait;
+    private readonly TimeSpan? lockWait;
     private ReminderFile last = new();
     internal string? Path { get; }
     internal string? Failure { get; private set; }
@@ -24,7 +26,7 @@ internal sealed class ReminderStore
     {
         Path = path is null ? null : System.IO.Path.GetFullPath(path);
         this.repair = repair;
-        this.lockWait = lockWait ?? TimeSpan.FromSeconds(10);
+        this.lockWait = lockWait;
     }
 
     private string? Folder => System.IO.Path.GetDirectoryName(Path);
@@ -36,10 +38,11 @@ internal sealed class ReminderStore
         {
             Busy = null;
             if (Path is null) return last with { };
+            var started = Stopwatch.GetTimestamp();
             using var held = TakeLock();
             // Every save replaces the whole file, so reading needs no lock when there is no right to take it.
             if (held is null && Denied is null) return last with { };
-            if (Read(Path, repair && held is not null) is { } file)
+            if (Read(Path, repair && held is not null, started) is { } file)
             {
                 last = file;
                 return last with { };
@@ -63,17 +66,18 @@ internal sealed class ReminderStore
                 return result;
             }
 
+            var started = Stopwatch.GetTimestamp();
             using var held = TakeLock();
             if (held is null)
             {
                 Busy ??= Denied;
                 return default;
             }
-            if (Read(Path, repair) is not { } loaded) return default;
+            if (Read(Path, repair, started) is not { } loaded) return default;
             last = loaded;
             var file = loaded with { };
             var value = body(file);
-            if (file != loaded && Write(file, Path)) last = file with { };
+            if (file != loaded && Write(file, Path, started)) last = file with { };
             return value;
         }
     }
@@ -83,7 +87,7 @@ internal sealed class ReminderStore
     private IDisposable? TakeLock()
     {
         Denied = null;
-        try { return Files.Lock(System.IO.Path.Combine(Folder!, "reminders.lock"), lockWait); }
+        try { return Files.Lock(System.IO.Path.Combine(Folder!, "reminders.lock"), lockWait ?? TimeSpan.FromSeconds(10)); }
         catch (UnauthorizedAccessException)
         {
             Denied = $"access denied: this program may not write to {Folder}; nothing was changed";
@@ -96,11 +100,14 @@ internal sealed class ReminderStore
         }
     }
 
-    private ReminderFile? Read(string path, bool repair)
+    private TimeSpan? Remaining(long started) => lockWait is { } wait
+        ? TimeSpan.FromTicks(Math.Max(0, (wait - Stopwatch.GetElapsedTime(started)).Ticks)) : null;
+
+    private ReminderFile? Read(string path, bool repair, long started)
     {
         AppHome.Guard(path);
         byte[]? data;
-        try { data = Files.Read(path); }
+        try { data = Files.Read(path, Remaining(started)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             var problem = $"{path} could not be read ({e.Message}); nothing was changed";
@@ -127,23 +134,25 @@ internal sealed class ReminderStore
 
             try
             {
-                RepairedName = Files.SetAside(path, "reminders");
+                RepairedName = Files.SetAside(path, "reminders", Remaining(started));
                 Repaired = true;
                 return new();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                Failure ??= $"{path} is unreadable and could not be moved to a recovery file ({e.Message}); nothing was changed";
+                var problem = $"{path} is unreadable and could not be moved to a recovery file ({e.Message}); nothing was changed";
+                if (e is IOException && Files.IsBusy(e)) Busy = problem;
+                else Failure ??= problem;
                 return null;
             }
         }
     }
 
-    private bool Write(ReminderFile file, string path)
+    private bool Write(ReminderFile file, string path, long started)
     {
         try
         {
-            Files.Write(path, Encode(file));
+            Files.Write(path, Encode(file), Remaining(started));
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)

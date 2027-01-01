@@ -4,13 +4,24 @@ internal sealed partial class Store
 {
     internal Task<string?>? Run(string id, bool startNew = false, Reminder? shown = null)
     {
-        if (ChangesOff || launching.Contains(id) || RunningAutomatically(id)) return null;
+        if (disposed || ChangesOff || launching.Contains(id)) return null;
+        var shownNotes = shown is null ? Reminder(id)?.Notes : null;
         Now = clock.Now;
         if (!Load(observe: started)) { Sync(handle: false); return null; }
         var kind = startNew ? ActionKind.StartNewSession : ActionKind.Run;
         var current = Reminder(id);
-        if (shown is not null && !NotificationContent.Matches(shown, current, kind)) { Sync(handle: false); return null; }
+        if (shown is not null && !NotificationContent.Matches(shown, current, kind) ||
+            shownNotes is not null && current?.Notes != shownNotes)
+        {
+            Sync(handle: false);
+            return null;
+        }
         if (current is not { Status: ReminderStatus.Scheduled } r || r.Effective.Action == ReminderAction.Remind) return null;
+        if (WaitingForTurn(r))
+        {
+            Panels.ShowNote("It Runs by Itself", "This reminder will run after the one before it.", "");
+            return null;
+        }
         if (AppMode == Mode.App)
         {
             if (!r.NeedsHandling(Now)) return RunCore(r, startNew, automatic: null);
@@ -113,6 +124,12 @@ internal sealed partial class Store
                     ?? throw LaunchError.BadCommand("The reminder's id is not valid");
                 var folder = File.RunsDirectory ?? Path.Combine(Home, "runs");
                 log = Path.Combine(folder, name);
+                if (disposed)
+                {
+                    launching.Remove(id);
+                    commandRuns.Remove(id);
+                    return "Agent Reminders is closing.";
+                }
                 var ran = await commands.Run(plan.Command, plan.Cwd, log, () =>
                 {
                     if (automatic is null || File.RunsDirectory is not { } runs) return;
@@ -178,12 +195,14 @@ internal sealed partial class Store
         Reminder? outcome = null;
         var stillScheduled = false;
         var changedAction = false;
+        var push = false;
         ValueList<(string Id, Reminder.AgentMark Mark)> marks = [];
         if (!Commit(null, list =>
         {
             var i = list.FindIndex(r => r.Id == id);
             if (i < 0) return;
             var current = list[i];
+            push = current.Push == true;
             if (!SameFire(current, notice) || !SameAction(current, notice))
             {
                 changedAction = true;
@@ -206,15 +225,18 @@ internal sealed partial class Store
         pendingResults.Remove(id);
         launching.Remove(id);
         commandRuns.Remove(id);
-        interrupted.Remove(id);
+        if (interrupted.Remove(id, out var old) && !SameFire(old, notice)) ReleaseClaim(old);
         ReleaseClaim(notice);
         if (disposed) return true;
         if (pendingNotes.Remove(id, out var note)) Panels.ClearNote(note);
 
         foreach (var (_, mark) in marks) Panels.ShowMark(outcome!, mark);
-        if (changedAction)
-            Panels.ShowNote("Earlier run finished", failure is null ? $"{notice.Title} ran before the reminder was edited."
-                : $"{notice.Title} failed before the reminder was edited. {failure}");
+        if (changedAction && !IsPaused)
+            Panels.ShowNote("Earlier run finished", Look.Join("\n",
+                failure is null ? $"{notice.Title} ran before the reminder was edited."
+                    : $"{notice.Title} failed before the reminder was edited. {failure}", warning)!);
+        else if (warning is not null && (failure is null || !stillScheduled))
+            Panels.ShowNote(notice.Title, warning, "Command output");
         if (failure is not null)
         {
             if (stillScheduled) failures[id] = new(Look.Join("\n", failure, warning)!, error, automatic, log);
@@ -222,7 +244,6 @@ internal sealed partial class Store
         }
         else
         {
-            if (warning is not null) Panels.ShowNote(notice.Title, warning, "Command output");
             Count(automatic ? "autoRuns" : "launched");
             CountActed(automatic);
             if (stillScheduled) Panels.EndReminder(notice, automatic ? EndedBy.Rule : EndedBy.You, Why.Acted);
@@ -231,7 +252,7 @@ internal sealed partial class Store
         {
             if (failure is null && stillScheduled && !IsPaused && PopupPrefs.Shows(PopupPrefs.Kind.Ran, outcome!))
                 Panels.ShowRan(outcome!, notice);
-            Push(outcome ?? notice, failure is null ? PhoneKind.Ran : PhoneKind.Failed, notice);
+            Push(outcome ?? (notice with { Push = push }), failure is null ? PhoneKind.Ran : PhoneKind.Failed, notice);
         }
         return true;
     }

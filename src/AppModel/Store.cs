@@ -18,7 +18,7 @@ internal sealed partial class Store : IDisposable
     internal const string CopyForAgentTitle = "Copy for Agent";
     internal const string CopyForAgentTip = "Copy a prompt for an agent session that is already running";
     internal const string CopyForAgentConfirmation = "Copied. Paste it into an agent's session.";
-    internal const string BusyMessage = "reminders.json is busy; nothing was changed, try again";
+    internal const string BusyMessage = "reminders.json is busy. Try again.";
     internal const string TokenKey = NtfyConfig.TokenName, FallbackKey = NtfyConfig.FallbackName;
 
     private readonly IClock clock;
@@ -95,7 +95,7 @@ internal sealed partial class Store : IDisposable
     internal EditorRequest? Editing { get; private set; }
     internal DateTimeOffset? PausedUntil { get; private set; }
     internal bool IsPaused => PausedUntil > Now;
-    internal string? FileProblem => File.Failure ?? (busyMisses >= 3 ? (File.Denied ?? BusyMessage) + "." : null);
+    internal string? FileProblem => File.Failure ?? (busyMisses >= 3 ? (File.Denied is { } denied ? denied + "." : BusyMessage) : null);
     internal bool ChangesOff => File.Failure is not null;
     internal Task AutomaticDrain { get; private set; } = Task.CompletedTask;
     internal string? BusyWith => pendingResults.Count != 0 ? "a run result is waiting to be saved"
@@ -245,7 +245,13 @@ internal sealed partial class Store : IDisposable
             if (File.RunsDirectory is { } runs)
                 _ = Task.Run(() =>
                 {
-                    try { CommandRunner.RemoveOldLogs(runs, DateTimeOffset.UtcNow); }
+                    try
+                    {
+                        if (!Directory.Exists(runs) || (System.IO.File.GetAttributes(runs) & FileAttributes.ReparsePoint) != 0) return;
+                        var at = DateTimeOffset.UtcNow;
+                        CommandRunner.RemoveOldLogs(runs, at);
+                        TerminalLauncher.RemoveOldRuns(runs, at);
+                    }
                     catch (Exception error) when (PreferenceProblem(error)) { }
                 });
         }
@@ -339,14 +345,38 @@ internal sealed partial class Store : IDisposable
     private void RegisterUndo(Dictionary<string, Reminder?> records, string name)
     {
         var expected = records.Keys.ToDictionary(id => id, id => OnDisk(Reminder(id)), StringComparer.Ordinal);
+        var displaced = records.Values.OfType<Reminder>().Where(r => WaitingForTurn(r) &&
+            (expected[r.Id] is not { Status: ReminderStatus.Scheduled } after || !SameFire(r, after)))
+            .Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         revision++;
         UndoManager.Register(name, () =>
         {
             Dictionary<string, Reminder?>? opposite = null;
+            var rearmed = false;
             if (!Commit(null, list =>
             {
-                if (expected.Any(entry => list.FirstOrDefault(r => r.Id == entry.Key) != entry.Value)) return;
+                if (expected.Any(entry => UndoFields(list.FirstOrDefault(r => r.Id == entry.Key)) != UndoFields(entry.Value))) return;
                 opposite = global::AgentReminders.Reminder.Swap(list, records, keepRunState: false);
+                for (var i = 0; i < list.Count; i++)
+                {
+                    var r = list[i];
+                    if (!opposite.TryGetValue(r.Id, out var current)) continue;
+                    var before = expected[r.Id];
+                    if (current is not null && before is not null)
+                    {
+                        if (current.HandledAt > before.HandledAt || before.HandledAt is null && current.HandledAt is not null)
+                            r = r with { HandledAt = current.HandledAt };
+                        if ((current.SeenAt, current.AgentDoneAt, current.AgentBy, current.AgentNote) !=
+                            (before.SeenAt, before.AgentDoneAt, before.AgentBy, before.AgentNote))
+                            r = r with { SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt, AgentBy = current.AgentBy, AgentNote = current.AgentNote };
+                    }
+                    if (displaced.Contains(r.Id) && !WaitingForTurn(r) && !launching.Contains(r.Id))
+                    {
+                        r = r with { HandledAt = null };
+                        rearmed = true;
+                    }
+                    list[i] = r;
+                }
             }, resync: false))
             {
                 if (!ChangesOff) UndoManager.Retry();
@@ -361,14 +391,26 @@ internal sealed partial class Store : IDisposable
                 undoRevision = ++revision;
                 undoUntil = Now.Plus(10);
             }
-            Sync();
+            Sync(handle: rearmed);
         });
     }
 
+    private static Reminder? UndoFields(Reminder? r) => r is null ? null : r with
+    {
+        HandledAt = null, SeenAt = null, AgentDoneAt = null, AgentBy = null, AgentNote = null,
+    };
+
     private Reminder? OnDisk(Reminder? r) => r is null || File.Path is null ? r : global::AgentReminders.Reminder.FromJson(r.ToJson());
 
-    internal void Undo() => UndoManager.Undo();
-    internal void Redo() => UndoManager.Redo();
+    internal void Undo()
+    {
+        if (UndoManager.Undo()) ShowBusyAction();
+    }
+
+    internal void Redo()
+    {
+        if (UndoManager.Redo()) ShowBusyAction();
+    }
 
     private void Sync(bool handle = true)
     {

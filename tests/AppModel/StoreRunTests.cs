@@ -135,4 +135,88 @@ public sealed class StoreRunTests
         Assert.Equal(clock.Now, store.Reminder(r.Id)!.LastRunAt);
         Assert.Null(store.BusyWith);
     }
+
+    [Fact]
+    public async Task EditedRunDoesNotShowANoteDuringPause()
+    {
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now, clock.Now, "user")
+        { Action = ReminderAction.New, Auto = true, Prompt = "Original prompt" };
+        var file = new ReminderStore(null, lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => release.Task };
+        using var store = fakes.Store(file, clock, prefs: Prefs.Memory((LaunchSettings.Key.AllowAutomaticRuns, true)));
+        store.Start();
+        store.Pause(clock.Now.Plus(300));
+        file.Mutate(data => data.Reminders = [data.Reminders[0] with { Prompt = "Edited" }]);
+        release.SetResult((null, ""));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(store.IsPaused);
+        Assert.DoesNotContain(fakes.Announcements, a => a.Contains("Earlier run finished", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(store.Panels.View.Rows, r => r.Item.Title == "Earlier run finished");
+        Assert.NotEqual("Earlier run finished", store.Panels.View.Item?.Title);
+    }
+
+    [Fact]
+    public async Task DisposalDuringPreparationRefusesTheCommandRunner()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now.Plus(60), clock.Now, "user") with { Action = ReminderAction.Command, Cwd = folder.Path, Command = "test" };
+        var file = new ReminderStore(null, lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        var calls = 0;
+        var fakes = new ModelFakes { OnCommand = (_, _, _) => { calls++; return Task.FromResult((0, false)); } };
+        using var store = fakes.Store(file, clock, home: folder.Path);
+        store.Start();
+        store.Changed += OnChanged;
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(row.Id));
+        await run.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, calls);
+        Assert.Null(Assert.Single(file.Load().Reminders).LastRunAt);
+
+        void OnChanged()
+        {
+            if (!store.Launching.Contains(row.Id)) return;
+            store.Changed -= OnChanged;
+            store.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedChangedCommandStillReportsLostOutput(bool paused)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now, clock.Now, "user") with { Action = ReminderAction.Command, Cwd = folder.Path, Command = "test", Auto = true };
+        var file = new ReminderStore(null, lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        var fakes = new ModelFakes();
+        var command = new OutputWarningRunner();
+        using var store = new Store(file, Store.Mode.App, false, prefs: Prefs.Memory((LaunchSettings.Key.AllowAutomaticRuns, true)), clock: clock,
+            commands: command, notifications: fakes, home: folder.Path);
+        store.Start();
+        await command.Began.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        if (paused) store.Pause(clock.Now.Plus(300));
+        file.Mutate(data => data.Reminders = [data.Reminders[0] with { Command = "replacement" }]);
+        command.Release.SetResult(new(23, false, "Made-up output write failure"));
+        await store.AutomaticDrain.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Contains(fakes.Announcements, a => a.Contains("Made-up output write failure", StringComparison.Ordinal));
+        Assert.Equal(!paused, fakes.Announcements.Any(a => a.StartsWith("Earlier run finished", StringComparison.Ordinal)));
+    }
+
+    private sealed class OutputWarningRunner : ICommandRunner
+    {
+        internal readonly TaskCompletionSource Began = new();
+        internal readonly TaskCompletionSource<CommandResult> Release = new();
+
+        public Task<CommandResult> Run(string command, string cwd, string log, Action? started = null)
+        {
+            Began.SetResult();
+            return Release.Task;
+        }
+    }
 }

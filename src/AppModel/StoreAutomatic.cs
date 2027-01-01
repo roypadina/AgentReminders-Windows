@@ -4,19 +4,24 @@ namespace AgentReminders;
 
 internal sealed partial class Store
 {
-    private sealed record AutomaticClaim(Reminder Notice, string RunID);
+    private sealed class AutomaticClaim(Reminder notice, string runID)
+    {
+        internal Reminder Notice { get; set; } = notice;
+        internal string RunID { get; } = runID;
+    }
     private readonly Queue<AutomaticClaim> automaticQueue = new();
     private readonly Dictionary<string, Reminder> interrupted = [];
     private readonly HashSet<string> spentClaims = [];
 
-    internal bool RunningAutomatically(string id) => automaticQueue.Any(run => run.Notice.Id == id);
+    internal bool RunningAutomatically(string id) => Reminder(id) is { } r && WaitingForTurn(r);
+    internal bool WaitingForTurn(Reminder r) => r.Status == ReminderStatus.Scheduled &&
+        automaticQueue.Any(run => SameFire(run.Notice, r));
 
-    private static bool SameOccurrence(Reminder a, Reminder b) => a.Id == b.Id && a.DueAt == b.DueAt;
-    private static bool SameFire(Reminder a, Reminder b) => SameOccurrence(a, b) && a.FireAt == b.FireAt;
+    private static bool SameFire(Reminder a, Reminder b) => a.Id == b.Id && a.DueAt == b.DueAt && a.FireAt == b.FireAt;
 
     private string? ClaimPath(Reminder r) => File.RunsDirectory is { } folder &&
         global::AgentReminders.Reminder.LogName(r.Id, r.FireAt) is not null
-        ? Path.Combine(folder, FormattableString.Invariant($"auto-{Path.GetFileName(File.Path)}-{r.Id}-{r.DueAt.UtcTicks}.claim"))
+        ? Path.Combine(folder, FormattableString.Invariant($"auto-{Path.GetFileName(File.Path)}-{r.Id}-{r.DueAt.UtcTicks}-{r.FireAt.UtcTicks}.claim"))
         : null;
 
     private void ReleaseClaim(Reminder notice)
@@ -40,22 +45,28 @@ internal sealed partial class Store
         foreach (var path in spentClaims.ToArray()) DeleteClaim(path);
         foreach (var (id, old) in interrupted.ToArray())
         {
-            if (Reminder(id) is { Status: ReminderStatus.Scheduled } current && SameOccurrence(current, old)) continue;
+            if (Reminder(id) is { Status: ReminderStatus.Scheduled } current && current.DueAt == old.DueAt) continue;
             interrupted.Remove(id);
             failures.Remove(id);
             ReleaseClaim(old);
         }
         foreach (var r in Reminders)
         {
-            if (r.Status != ReminderStatus.Scheduled || launching.Contains(r.Id) || RunningAutomatically(r.Id) ||
+            if (r.Status != ReminderStatus.Scheduled || launching.Contains(r.Id) || WaitingForTurn(r) ||
                 (r.HandledAt is null && r.State(Now) != ReminderState.Due) || ClaimPath(r) is not { } path || spentClaims.Contains(path)) continue;
+            // Snoozing an interruption already shown here leaves the decision to retry with the user.
+            if (interrupted.TryGetValue(r.Id, out var old) && !SameFire(r, old))
+            {
+                if (failures.TryGetValue(r.Id, out var failure)) failures[r.Id] = failure with { Automatic = r.Auto };
+                continue;
+            }
             byte[]? claim;
             try { claim = Files.Read(path, TimeSpan.Zero); }
             catch (Exception error) when (PreferenceProblem(error))
             {
                 // If we cannot tell whether this fire was claimed, leave it alone until we can read it.
                 interrupted[r.Id] = r;
-                failures[r.Id] = new("Agent Reminders closed before this could run", Automatic: true);
+                failures[r.Id] = new("Agent Reminders closed before this could run", Automatic: r.Auto);
                 continue;
             }
             if (claim is null)
@@ -67,7 +78,7 @@ internal sealed partial class Store
             var ran = AgentRun.IsValidID(token) && System.IO.File.Exists(AgentRun.StartedPath(folder, token));
             interrupted[r.Id] = r;
             failures[r.Id] = new(ran ? "Agent Reminders closed before the result was known" :
-                "Agent Reminders closed before this could run", Automatic: true);
+                "Agent Reminders closed before this could run", Automatic: r.Auto);
         }
     }
 
@@ -76,8 +87,8 @@ internal sealed partial class Store
     {
         var automatic = AllowsAutomaticRuns;
         // An interrupted time is never run again by itself, but its series goes on with the next one.
-        bool Excluded(Reminder r) => launching.Contains(r.Id) || RunningAutomatically(r.Id) ||
-            (interrupted.TryGetValue(r.Id, out var old) && SameOccurrence(old, r) && !r.NeedsRoll(Now, Calendar)) ||
+        bool Excluded(Reminder r) => launching.Contains(r.Id) || WaitingForTurn(r) ||
+            (interrupted.TryGetValue(r.Id, out var old) && old.DueAt == r.DueAt && !r.NeedsRoll(Now, Calendar)) ||
             (!readable && r.HandlingAt(Now.Since(r.FireAt), allowed: false) != global::AgentReminders.Reminder.Handling.Expire);
         // Closed while it was launching, so the change that closed it could not add the next one.
         bool Stranded(Reminder r) => r.Repeating is not null && r.Status is ReminderStatus.Done or ReminderStatus.Expired &&
@@ -103,8 +114,7 @@ internal sealed partial class Store
                     var r = list.First(r => r.Id == id);
                     if (WaitsForClick(r)) continue;
                     var run = new AutomaticClaim(r, Guid.NewGuid().ToString("D"));
-                    // Publish the claim before writing handledAt. A crash anywhere after this point makes
-                    // the occurrence require a click, even if it was later snoozed.
+                    // Claim before saving handledAt so a crash leaves this fire for a click.
                     if (ClaimPath(r) is { } path && !Files.Claim(path, Encoding.UTF8.GetBytes(run.RunID)))
                         continue; // A claim is stronger evidence than an unhandled record.
                     claimed.Add(run);
@@ -141,7 +151,7 @@ internal sealed partial class Store
                 }
             }
             // The phone's topic is one of the settings: unreadable, it may be one the user has removed.
-            if (readable && r.HandledAt == at && !RunningAutomatically(r.Id))
+            if (readable && r.HandledAt == at && !WaitingForTurn(r))
                 Push(r, r.Status == ReminderStatus.Expired ? PhoneKind.Expired : PhoneKind.Due);
         }
         if (cutOff.Count != 0)
@@ -196,6 +206,7 @@ internal sealed partial class Store
             var r = Reminder(claim.Notice.Id);
             return !disposed && r is not null && SameFire(r, claim.Notice) && r.State(at) == ReminderState.Due &&
                 r.HandlingAt(at.Since(r.FireAt), AllowsAutomaticRuns) == global::AgentReminders.Reminder.Handling.Run &&
+                !r.NeedsRoll(at, Calendar) && r.Notes == prepared.Notes &&
                 !WaitsForClick(r.Applying(r.LateRule(at.Since(r.FireAt)))) && SameAction(r with { HandledAt = at }, prepared);
         }
     }
@@ -204,15 +215,16 @@ internal sealed partial class Store
     private bool TryDecide(AutomaticClaim queued, out Reminder? ready, out Reminder? yielded)
     {
         ready = yielded = null;
-        Reminder? launch = null, panel = null;
+        Reminder? launch = null, panel = null, replacement = null;
         var defer = false;
-        if (!Commit(null, list =>
+        var saved = Commit(null, list =>
         {
             if (!ReadPreferences(TimeSpan.Zero)) { defer = true; return; }
             Now = clock.Now;
             var i = list.FindIndex(r => r.Id == queued.Notice.Id);
             if (i < 0 || list[i].Status != ReminderStatus.Scheduled || !SameFire(list[i], queued.Notice)) return;
             var r = list[i];
+            if (launching.Contains(r.Id)) { defer = true; return; }
             var at = File.Path is null ? Now : Now.WholeSecond();
             if (r.FireAt > at)
             {
@@ -220,15 +232,39 @@ internal sealed partial class Store
                 list[i] = r with { HandledAt = null };
                 return;
             }
+            // A turn that missed its next slot runs for the newest one.
+            if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
             var how = r.HandlingAt(at.Since(r.FireAt), AllowsAutomaticRuns);
             r = r with { HandledAt = at };
             if (how == global::AgentReminders.Reminder.Handling.Expire) r = r.Closed(ReminderStatus.Expired, "rule", at);
-            if (how == global::AgentReminders.Reminder.Handling.Run && !WaitsForClick(r)) launch = r;
+            if (how == global::AgentReminders.Reminder.Handling.Run && !WaitsForClick(r))
+            {
+                if (SameFire(r, queued.Notice) || ClaimPath(r) is not { } path) launch = r;
+                else
+                {
+                    try
+                    {
+                        // An existing claim may already have started this fire.
+                        if (Files.Claim(path, Encoding.UTF8.GetBytes(queued.RunID))) replacement = launch = r;
+                    }
+                    catch (Exception error) when (PreferenceProblem(error)) { defer = true; return; }
+                }
+            }
             else panel = r;
             list[i] = r;
             if (r.Status == ReminderStatus.Expired)
                 global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, other => other.Id != r.Id);
-        }, resync: false) || defer) return false;
+        }, resync: false);
+        if (!saved || defer)
+        {
+            if (replacement is not null) ReleaseClaim(replacement);
+            return false;
+        }
+        if (launch is not null && !SameFire(launch, queued.Notice))
+        {
+            ReleaseClaim(queued.Notice);
+            queued.Notice = launch;
+        }
         ready = launch;
         yielded = panel;
         return true;

@@ -368,7 +368,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         Repeating is not null && State(now) == ReminderState.Due && Repeating.Next(DueAt, FireAt, calendar) <= now;
 
     /// <summary>Move this occurrence. A missed one does not use up --times; one whose command ran does: it failed, or the reminder was dismissed meanwhile and reopened.</summary>
-    private Reminder Roll(DateTimeOffset now, TimeZoneInfo? calendar)
+    internal Reminder Roll(DateTimeOffset now, TimeZoneInfo? calendar)
     {
         var latest = Repeating?.Latest(DueAt, now, calendar);
         if (!(latest > FireAt)) return this;

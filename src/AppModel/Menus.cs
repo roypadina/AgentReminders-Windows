@@ -18,12 +18,13 @@ internal static class Menus
     internal static ValueList<MenuEntry> Reminder(Store store, Reminder r, bool primary = true)
     {
         var allowed = !store.ChangesOff;
-        var canRun = allowed && !store.Launching.Contains(r.Id) && !store.RunningAutomatically(r.Id);
+        var waiting = !store.Launching.Contains(r.Id) && store.WaitingForTurn(r);
+        var canRun = allowed && !store.Launching.Contains(r.Id) && !waiting;
         var run = r.Effective;
         var entries = new List<MenuEntry>();
         if (primary && run.Action != ReminderAction.Remind)
         {
-            entries.Add(new(Look.Primary(run), ActionKind.Run, canRun, ReminderID: r.Id));
+            entries.Add(new(waiting ? "Runs after the one before it" : Look.Primary(run), ActionKind.Run, canRun, ReminderID: r.Id));
             if (store.Failures.GetValueOrDefault(r.Id)?.Error?.OffersNewSession == true)
                 entries.Add(new("Start New Session", ActionKind.StartNewSession, canRun, ReminderID: r.Id));
         }
@@ -43,12 +44,14 @@ internal static class Menus
         var selected = wanted.Select(store.Reminder).OfType<Reminder>().ToArray();
         var one = selected.Length == 1 ? selected[0] : null;
         var allowed = !store.ChangesOff;
+        var waiting = one is not null && !store.Launching.Contains(one.Id) && store.WaitingForTurn(one);
         var runs = one is { Status: ReminderStatus.Scheduled } && one.Effective.Action != ReminderAction.Remind &&
-            !store.Launching.Contains(one.Id) && !store.RunningAutomatically(one.Id);
+            !store.Launching.Contains(one.Id) && !waiting;
         var scheduled = allowed && selected.Any(r => r.Status == ReminderStatus.Scheduled);
         var due = allowed && selected.Length != 0 && selected.All(r => r.State(store.Now) == ReminderState.Due);
         return [
-            new(one?.State(store.Now) == ReminderState.Due && runs ? Look.Primary(one.Effective) : "Run Now",
+            new(waiting ? "Runs after the one before it" :
+                one?.State(store.Now) == ReminderState.Due && runs ? Look.Primary(one.Effective) : "Run Now",
                 ActionKind.Run, allowed && runs, ReminderID: one?.Id, Gesture: Shortcuts.For(ActionKind.Run)),
             new("Snooze", Enabled: due, Children: Snooze(due, one is not null, one?.Id)),
             new("Mark as Done", ActionKind.Done, scheduled, Gesture: Shortcuts.For(ActionKind.Done)),

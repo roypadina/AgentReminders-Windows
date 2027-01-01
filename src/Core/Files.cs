@@ -54,7 +54,7 @@ internal static class Files
         }
         catch
         {
-            Delete(temp);
+            Delete(temp, patience is null ? null : TimeSpan.Zero);
             throw;
         }
     }
@@ -80,7 +80,7 @@ internal static class Files
     /// A file that cannot be read goes to `&lt;name&gt;.broken.json` beside it. The first one there is the one worth keeping, so later ones get the time in their name.
     /// Returns the new name.
     /// </summary>
-    internal static string SetAside(string path, string name)
+    internal static string SetAside(string path, string name, TimeSpan? patience = null)
     {
         var start = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, name + ".broken");
         var to = start + ".json";
@@ -89,7 +89,7 @@ internal static class Files
             to = $"{start}-{DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture)}.json";
             if (Path.Exists(to)) Thread.Sleep(1);
         }
-        Replace(path, to);
+        Replace(path, to, patience);
         return Path.GetFileName(to);
     }
 

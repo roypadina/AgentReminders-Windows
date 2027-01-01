@@ -117,4 +117,114 @@ public sealed class StoreFileProblemTests
         Assert.Contains("changed elsewhere", store.UndoRefusal);
         Assert.Null(store.UndoLine);
     }
+
+    [Fact]
+    public void UndoPreservesHandlingAndAgentMark()
+    {
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now, clock.Now, "user") with { Action = ReminderAction.Remind, Auto = false };
+        var file = new ReminderStore(null, lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        using var store = new ModelFakes().Store(file, clock, Store.Mode.Fixture);
+        Assert.Null(store.Save(row.Id, r => r with { Title = "Edited" }));
+        file.Mutate(data => data.Reminders = [data.Reminders[0] with { HandledAt = clock.Now, SeenAt = clock.Now, AgentBy = "agent" }]);
+        store.Undo();
+        var saved = Assert.Single(file.Load().Reminders);
+        Assert.Equal(row.Title, saved.Title);
+        Assert.Equal(clock.Now, saved.HandledAt);
+        Assert.Equal(clock.Now, saved.SeenAt);
+        Assert.Equal("agent", saved.AgentBy);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BusyUndoAndRedoKeepTheStepAndTellTheUser(bool redo)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now.Plus(60), clock.Now, "user") with { Action = ReminderAction.Remind, Auto = false };
+        var file = new ReminderStore(folder["reminders.json"], lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock);
+        store.Start();
+        Assert.Null(store.Save(row.Id, r => r with { Title = "Edited" }));
+        if (redo) store.Undo();
+        using (Files.Lock(folder["reminders.lock"], TimeSpan.Zero))
+        {
+            if (redo) store.Redo(); else store.Undo();
+            Assert.True(redo ? store.UndoManager.CanRedo : store.UndoManager.CanUndo);
+            Assert.Equal(redo ? row.Title : "Edited", store.Reminder(row.Id)?.Title);
+            Assert.Single(fakes.Announcements, a => a.Contains("busy", StringComparison.OrdinalIgnoreCase));
+        }
+        if (redo) store.Redo(); else store.Undo();
+        Assert.Equal(redo ? "Edited" : row.Title, store.Reminder(row.Id)?.Title);
+        Assert.Contains(fakes.Announcements, a => a.Contains("busy", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("Done")]
+    [InlineData("Dismiss")]
+    [InlineData("Snooze")]
+    public async Task BusyClickExplainsRefusalWithoutCountingOrSaving(string action)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now, clock.Now, "user") with { Auto = false };
+        var fakes = new ModelFakes();
+        var file = new ReminderStore(folder["reminders.json"], lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        using var store = fakes.Store(file, clock);
+        var counts = new List<string>();
+        store.UsageCounted += counts.Add;
+        store.Start();
+        using (Files.Lock(folder["reminders.lock"], TimeSpan.Zero))
+        {
+            var entry = new MenuEntry(action, Enum.Parse<ActionKind>(action));
+            Assert.False(await store.Panels.InvokeTray(store.Reminder(row.Id)!, entry));
+            Assert.Null(store.UndoLine);
+            Assert.Empty(counts);
+            Assert.Equal(ReminderStatus.Scheduled, store.Reminder(row.Id)?.Status);
+            Assert.Null(store.Reminder(row.Id)?.SnoozedUntil);
+            Assert.Single(fakes.Announcements, a => a.Contains("busy", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Fact]
+    public void ASharingLockOnTheDataFileUsesTheUiWaitBudget()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now.Plus(60), clock.Now, "user");
+        var file = new ReminderStore(folder["reminders.json"], lockWait: TimeSpan.Zero);
+        file.Mutate(data => data.Reminders = [row]);
+        using var store = Store.Create(new Dictionary<string, string> { ["AGENT_REMINDERS_STORE"] = file.Path! },
+            (data, mode, foreign) => new ModelFakes().Store(data, clock, mode, foreign: foreign));
+        using var held = Files.Lock(file.Path!, TimeSpan.Zero);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        store.Tick();
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1), $"Tick waited {elapsed.Elapsed.TotalMilliseconds:F0} ms");
+    }
+
+    [Fact]
+    public void ASharingLockOnReplacementUsesTheUiWaitBudget()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows can refuse to replace an open file.");
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var path = folder["reminders.json"];
+        var row = new Reminder("abcd0001", "Sample reminder", clock.Now.Plus(60), clock.Now, "user");
+        new ReminderStore(path).Mutate(data => data.Reminders = [row]);
+        using var store = Store.Create(new Dictionary<string, string> { ["AGENT_REMINDERS_STORE"] = path },
+            (data, mode, foreign) => new ModelFakes().Store(data, clock, mode, foreign: foreign));
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            Assert.False(store.Close([row.Id], ReminderStatus.Done));
+            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1), $"Close waited {elapsed.Elapsed.TotalMilliseconds:F0} ms");
+            Assert.Equal(ReminderStatus.Scheduled, store.Reminder(row.Id)?.Status);
+        }
+        Assert.True(store.Close([row.Id], ReminderStatus.Done));
+    }
 }
