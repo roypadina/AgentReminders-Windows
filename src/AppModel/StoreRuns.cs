@@ -46,8 +46,7 @@ internal sealed partial class Store
                 current = current with { HandledAt = at };
                 if (how == global::AgentReminders.Reminder.Handling.Expire)
                     current = current.Closed(ReminderStatus.Expired, "rule", at);
-                if (pressed is not null && !NotificationContent.Matches(pressed, current, kind)) return;
-                list[i] = current;
+                list[i] = current; // saved either way; Run compares it with what was pressed
             }
             handled = list[i];
             global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, other => launching.Contains(other.Id));
