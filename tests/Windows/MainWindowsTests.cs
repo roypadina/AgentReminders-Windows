@@ -207,7 +207,7 @@ public sealed class MainWindowsTests
         {
             using var store = Fixtures.SampleStore(new Clock());
             var closed = false;
-            var editor = new ReminderEditor(store, new("7a3c9eb2"), _ => closed = true);
+            var editor = new ReminderEditor(store, new("8b4daf03"), _ => closed = true);
             var window = new PDWindow(editor.Heading, editor, 665, 690);
             try
             {
