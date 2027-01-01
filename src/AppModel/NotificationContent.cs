@@ -13,7 +13,7 @@ internal enum ButtonDisplay { Title, Icon, TitleAndIcon }
 internal sealed record ActionButton(string Label, ActionKind Kind, bool Enabled = true, bool Busy = false,
     string? Short = null, bool Prominent = false, string? Tip = null, ValueList<MenuEntry>? Menu = null,
     string? Symbol = null, ButtonDisplay Display = ButtonDisplay.Title);
-internal sealed record Pill(string Label, Tone Tone, string? Short = null);
+internal sealed record Pill(string Label, Tone Tone, string? Short = null, string? Symbol = null);
 internal sealed record CardContent(string State, string Title, Tone Tone, string Symbol, string? Place = null,
     string? When = null, string? Subtitle = null, string? Quote = null, string? Headline = null,
     ActionButton? Primary = null, ValueList<ActionButton>? Actions = null, ActionButton? Close = null)

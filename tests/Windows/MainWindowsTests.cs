@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using AgentReminders.App;
 using PadinaDesign;
 using MainPage = AgentReminders.App.MainView;
@@ -63,7 +64,7 @@ public sealed class MainWindowsTests
                 view.Refresh();
                 CheckContainers();
 
-                view.Search.Value = "Reminder 0012";
+                Find<TextBox>(view.Search, "Search").Text = "Reminder 0012";
                 view.Refresh();
                 Assert.Single(view.List.Items);
                 view.Reveal("000007cf");
@@ -123,6 +124,90 @@ public sealed class MainWindowsTests
             Assert.True(store.AllowsAutomaticRuns);
         });
     }
+
+    [Fact]
+    public async Task MainDueAndFailurePillsUseFilledRolesAndGlyphs()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.SampleStore(new Clock());
+            store.Main.SetFilter(store, MainFilter.All);
+            var host = new Host();
+            var page = new MainPage(store, host, new MainWindows(store, host));
+            Layout(page, 820, 640);
+            var pills = LiveFocus.Descendants(page.List).OfType<PDPill>().ToArray();
+
+            Check("Due", PDGlyph.Bell, PDRole.Turn);
+            Check("Launch failed", PDGlyph.Warning, PDRole.Fix);
+
+            void Check(string label, string glyph, PDRole role)
+            {
+                Assert.Contains(pills, pill =>
+                {
+                    var words = LiveFocus.Descendants(pill).OfType<TextBlock>().Select(text => text.Text).ToArray();
+                    return words.Contains(label) && words.Contains(glyph)
+                        && ReferenceEquals(page.FindResource(PDColor.RoleCircle(role)), pill.Background);
+                });
+            }
+        });
+    }
+
+    [Fact]
+    public async Task EditorFooterKeepsReminderActionsLeftAndSheetActionsRight()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.SampleStore(new Clock());
+            foreach (var width in new[] { 532.0, 665.0 })
+            {
+                var editor = new ReminderEditor(store, new("7a3c9eb2"), _ => { });
+                Layout(editor, width, 650);
+                var run = Find<PDButton>(editor, "Run Now");
+                var copy = Find<PDButton>(editor, Store.CopyForAgentTitle);
+                var cancel = Find<PDButton>(editor, "Cancel");
+                var save = Find<PDButton>(editor, "Save");
+                Assert.True(Bounds(run, editor).Right < Bounds(copy, editor).Left);
+                Assert.True(Bounds(copy, editor).Right < width / 2);
+                Assert.True(Bounds(cancel, editor).Left > width / 2);
+                Assert.Equal(width - 24, Bounds(save, editor).Right, 0);
+                Assert.Contains(LiveFocus.Descendants(copy).OfType<TextBlock>(), text => text.Text == PDGlyph.Copy);
+
+                store.CopyForAgent("7a3c9eb2", Store.CopyFeedback.Editor);
+                var copied = new ReminderEditor(store, new("7a3c9eb2"), _ => { });
+                Layout(copied, width, 650);
+                Assert.Contains(LiveFocus.Descendants(Find<PDButton>(copied, "Copied")).OfType<TextBlock>(),
+                    text => text.Text == PDGlyph.Check);
+                store.CopyForAgent("7a3c9eb2", Store.CopyFeedback.Menu);
+
+                var closed = new ReminderEditor(store, new("6f2b8da1"), _ => { });
+                Layout(closed, width, 650);
+                Assert.True(Bounds(Find<PDButton>(closed, "Duplicate…"), closed).Left > width / 2);
+                Assert.Equal(width - 24, Bounds(Find<PDButton>(closed, "Close"), closed).Right, 0);
+            }
+        });
+    }
+
+    [Fact]
+    public async Task CustomLauncherExplainsFocusInTheLauncherGroup()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.EmptyStore(new Clock());
+            store.SetPreference(LaunchSettings.Key.Launcher, Launcher.Custom.Raw());
+            var settings = new SettingsViews(store, new Host(), SettingsPage.Sessions).Root;
+            Layout(settings, 810, 620);
+            var groups = LiveFocus.Descendants(settings).OfType<PDGroup>().ToArray();
+            Assert.Equal(3, groups.Length);
+            Assert.Contains(LiveFocus.Descendants(groups[0]).OfType<TextBlock>(), text => text.Text == "A custom command opens as its line says.");
+            Assert.DoesNotContain(groups, group => group.Title == "Showing the session");
+        });
+    }
+
+    private static Rect Bounds(FrameworkElement child, FrameworkElement root) =>
+        child.TransformToAncestor(root).TransformBounds(new Rect(child.RenderSize));
 
     [Fact]
     public async Task MainEditorAndEverySettingsPageFitSmallWorkAreas()

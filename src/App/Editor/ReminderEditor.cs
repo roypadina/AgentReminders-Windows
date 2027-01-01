@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using Microsoft.Win32;
 using PadinaDesign;
 using PadinaKit;
@@ -18,9 +19,11 @@ internal sealed class ReminderEditor : ContentControl
     private readonly Border actionDetails = new();
     private readonly Border lateDetails = new();
     private readonly Border facts = new();
-    private readonly Border refusal = new() { Visibility = Visibility.Collapsed };
-    private readonly PDFlow footer = new(8);
-    private readonly PDField title;
+    private readonly TextBlock refusal = Text("", PDFont.Meta, PDColor.RoleInk(PDRole.Fix), lines: 5);
+    private readonly Grid footer = new();
+    private readonly PDStack startActions = H(8);
+    private readonly PDStack endActions = H(8);
+    private readonly TextBox title;
     private readonly PDDateTime due;
     private readonly PDRadios<ReminderAction> radios;
     private readonly List<(Reminder.Field Field, FrameworkElement Element)> problems = [];
@@ -39,7 +42,15 @@ internal sealed class ReminderEditor : ContentControl
         model = new(store, request, recent);
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
-        title = Field("Title", model.Draft.Title, (r, value) => r with { Title = value }, Reminder.Field.Title, 265);
+        title = new TextBox { Text = model.Draft.Title, FlowDirection = Direction(model.Draft.Title) }.Named("Title");
+        PDHint.SetText(title, "Check the deploy on staging");
+        title.TextChanged += (_, _) =>
+        {
+            title.FlowDirection = Direction(title.Text);
+            Edit(r => r with { Title = title.Text });
+        };
+        var titleRow = new PDBlock(V(4, Fill(title, left: Text("Title", PDFont.BodyStrong).Margin(0, 0, 14)),
+            ProblemLine(Reminder.Field.Title)));
         var notes = Area("Notes", model.Draft.Notes, (r, value) => r with { Notes = value }, Reminder.Field.Notes, false);
         // The picker leaves an existing past due time alone. EditorModel checks any changed time against the current clock.
         due = new PDDateTime("Due", model.Draft.DueAt, DateTimeOffset.MinValue, value => Edit(r => r with { DueAt = value }));
@@ -48,7 +59,7 @@ internal sealed class ReminderEditor : ContentControl
             model.Quick(option);
             due.Value = model.Draft.DueAt;
             Refresh();
-        })).ToArray());
+        }, "Set the due time")).ToArray());
         radios = new PDRadios<ReminderAction>("Action", Enum.GetValues<ReminderAction>().Select(action =>
             new PDRadios<ReminderAction>.Option(action, EditorModel.ActionTitle(action))), model.Draft.Action, action =>
         {
@@ -57,20 +68,35 @@ internal sealed class ReminderEditor : ContentControl
             BuildRules();
             Refresh();
         });
-        form.Children.Add(new PDGroup("", title, notes));
-        form.Children.Add(new PDGroup("", due, ProblemLine(Reminder.Field.When), new PDBlock(quick)));
+        form.Children.Add(new PDGroup("Reminder", titleRow, notes));
+        form.Children.Add(new PDGroup("When", due, new PDBlock(quick), ProblemLine(Reminder.Field.When)));
         form.Children.Add(new PDGroup("Action", new PDBlock(radios)));
         form.Children.Add(actionDetails);
         form.Children.Add(new PDGroup("", model.PhoneCaption, null,
-            new PDToggle("Send to phone", model.Push, on => Edit(r => r with { Push = on }))));
+            Toggle("Send to phone", "iphone", model.Push, on => Edit(r => r with { Push = on }))));
         form.Children.Add(lateDetails);
 
-        Content = new PDSetupSheet(model.Heading, "", V(12, refusal, form, facts), [], footer, scrolls: true);
+        footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        footer.ColumnDefinitions.Add(new());
+        footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        refusal.Margin = new Thickness(8, 0, 8, 0);
+        refusal.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(refusal, AutomationLiveSetting.Polite);
+        Grid.SetColumn(refusal, 1);
+        Grid.SetColumn(endActions, 2);
+        footer.Children.Add(startActions);
+        footer.Children.Add(refusal);
+        footer.Children.Add(endActions);
+
+        var header = model.Original is { } original ? AgentReminders.MainView.Row(store, original, showState: false) : null;
+        var sign = header is null ? new PDSign(PDRole.News, PDGlyph.Add, 36)
+            : new PDSign(MainView.Role(header.Tone), AppLook.Glyph(header.Symbol), 36);
+        Content = new PDSetupSheet(model.Heading, "", V(12, form, facts), [], footer, scrolls: true, sign: sign);
         Loaded += (_, _) =>
         {
             store.Changed += Refresh;
             Refresh();
-            if (!model.ReadOnly) title.Box.Focus();
+            if (!model.ReadOnly) title.Focus();
         };
         Unloaded += (_, _) => store.Changed -= Refresh;
         PreviewKeyDown += (_, e) =>
@@ -101,7 +127,7 @@ internal sealed class ReminderEditor : ContentControl
         var folder = draft.Action != ReminderAction.Remind && model.ShowFolder ? Folder() : null;
         if (model.ShowSession)
         {
-            var agent = new PDPicker<AgentKind>("Agent", Enum.GetValues<AgentKind>().Select(value => (value, value.Title())), draft.Agent, value =>
+            var agent = new PDPicker<AgentKind>("Agent", Enum.GetValues<AgentKind>().Select(value => (value, value == AgentKind.Claude ? "Claude Code" : value.Title())), draft.Agent, value =>
             {
                 model.Update(r => r with { Agent = value });
                 Rebuild(actionDetails, BuildAction);
@@ -111,7 +137,7 @@ internal sealed class ReminderEditor : ContentControl
             if (draft.Action == ReminderAction.Resume)
             {
                 session = Field("Session ID", draft.SessionID ?? "", (r, value) => r with { SessionID = value.Length == 0 ? null : value },
-                    Reminder.Field.Session, 250, mono: true);
+                    Reminder.Field.Session, 320, mono: true, hint: "0f3c2a1e-…");
                 var sessionBox = session.Box;
                 if (model.ShowRecents && folder is not null)
                 {
@@ -140,22 +166,23 @@ internal sealed class ReminderEditor : ContentControl
                             Refresh();
                         })).ToArray();
                         PDMenu.Below(button, options.Length == 0 ? [new("No recent sessions", Enabled: false)] : options);
-                    }, "Choose a recent Claude Code session");
+                    }, "Choose a recent Claude Code session", menu: true);
                     recents = new PDLine("Recent sessions", control: recentButton);
                 }
             }
 
-            groups.Children.Add(new PDGroup("Session", agent, session, recents, folder,
-                Area("Prompt", draft.Prompt, (r, value) => r with { Prompt = value }, Reminder.Field.Prompt, false),
-                new PDToggle("Close the session when done", draft.CloseWhenDone, value => Edit(r => r with { CloseWhenDone = value }),
-                    LaunchPlanner.BuiltInClose(store.Settings.Launcher))));
+            groups.Children.Add(new PDGroup("Session", agent, session, recents, folder));
+            groups.Children.Add(new PDGroup("Prompt",
+                "Write it for a session that remembers nothing about today. The agent stops and you close the window.", null,
+                Area("Prompt", draft.Prompt, (r, value) => r with { Prompt = value }, Reminder.Field.Prompt, showLabel: false),
+                new PDToggle("Close the session when done", draft.CloseWhenDone, value => Edit(r => r with { CloseWhenDone = value }))));
         }
         if (draft.Action == ReminderAction.Command)
             groups.Children.Add(new PDGroup("Command", EditorModel.CommandCaption, null,
-                Area("Command", draft.Command, (r, value) => r with { Command = value }, Reminder.Field.Command), folder));
+                Area("Command", draft.Command, (r, value) => r with { Command = value }, Reminder.Field.Command, showLabel: false), folder));
         if (model.ShowAuto)
             groups.Children.Add(new PDGroup("", model.AutoCaption, null,
-                new PDToggle("Run automatically", draft.Auto, value => Edit(r => r with { Auto = value })),
+                Toggle("Run automatically", "bolt.fill", draft.Auto, value => Edit(r => r with { Auto = value })),
                 ProblemLine(Reminder.Field.Auto)));
         actionDetails.Child = groups;
     }
@@ -183,11 +210,13 @@ internal sealed class ReminderEditor : ContentControl
     {
         ForgetProblems(lateDetails);
         var lines = model.Draft.LateRules.Select((rule, index) => (UIElement)Rule(rule, index)).ToList();
-        lines.Add(new PDBlock(new PDButton("Add Rule", () =>
+        var add = Button("Add Rule", () =>
         {
             model.AddRule();
             Rebuild(lateDetails, BuildRules);
-        }, "Add what happens when it is this late", small: true, glyph: PDGlyph.Add) { IsEnabled = model.CanAddRule }));
+        }, "Add what happens when it is this late", PDGlyph.Add);
+        add.IsEnabled = model.CanAddRule;
+        lines.Add(new PDBlock(add));
         if (model.Draft.Action == ReminderAction.Remind && model.ShowFolder) lines.Add(Folder());
         lines.Add(ProblemLine(Reminder.Field.Late));
         lateDetails.Child = new PDGroup("If it runs late", EditorModel.LateCaption, null, lines.ToArray());
@@ -199,8 +228,8 @@ internal sealed class ReminderEditor : ContentControl
         var body = V(4);
         var seconds = EditorModel.Seconds(unit);
         var after = new PDNumber("After", (int)(rule.After / seconds), 1, (int)(When.MaxDuration / seconds), "",
-            value => ChangeRule(index, draft => draft with { After = (value ?? 1) * seconds }));
-        var units = new PDPicker<LateUnit>("Unit", Enum.GetValues<LateUnit>().Select(value => (value, value.ToString())), unit, value =>
+            value => ChangeRule(index, draft => draft with { After = (value ?? 1) * seconds })) { Width = 176 };
+        var units = Choice("Unit", Enum.GetValues<LateUnit>().Select(value => (value, value.ToString())), unit, value =>
         {
             model.ChangeRule(index, draft => draft with
             {
@@ -209,30 +238,55 @@ internal sealed class ReminderEditor : ContentControl
             });
             Rebuild(lateDetails, BuildRules);
         });
-        var then = new PDPicker<LateRule.Kind>("Then", Enum.GetValues<LateRule.Kind>().Select(value => (value, EditorModel.RuleTitle(value))),
+        var then = Choice("Then", Enum.GetValues<LateRule.Kind>().Select(value => (value, EditorModel.RuleTitle(value))),
             rule.Then, value =>
             {
                 model.ChangeRule(index, draft => new LateRule(draft.After, value, draft.Text));
                 Rebuild(lateDetails, BuildRules);
             });
-        var remove = Button("Remove Rule", () =>
+        var remove = PDButton.OnlyIcon(PDGlyph.Remove, "Remove this rule", () =>
         {
             model.RemoveRule(index);
             Rebuild(lateDetails, BuildRules);
-        }, "Remove this rule");
-        AutomationProperties.SetAutomationId(units.Box, $"late-unit-{index}");
-        AutomationProperties.SetAutomationId(then.Box, $"late-then-{index}");
+        }).Named("Remove Rule", "Remove this rule");
+        AutomationProperties.SetAutomationId(units, $"late-unit-{index}");
+        AutomationProperties.SetAutomationId(then, $"late-then-{index}");
         AutomationProperties.SetAutomationId(remove, $"late-remove-{index}");
-        body.Children.Add(new PDFlow(8, after, units));
-        body.Children.Add(then);
+        var options = H(8, units, then, remove).Margin(0, 5, 16);
+        options.VerticalAlignment = VerticalAlignment.Top;
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new());
+        Grid.SetColumn(options, 1);
+        row.Children.Add(after);
+        row.Children.Add(options);
+        body.Children.Add(row);
         if (rule.Then is LateRule.Kind.Prompt or LateRule.Kind.Command)
         {
             var name = rule.Then == LateRule.Kind.Prompt ? "Prompt instead" : "Command instead";
-            body.Children.Add(new PDEditor(name, rule.Text, value =>
-                ChangeRule(index, draft => new LateRule(draft.After, draft.Then, value)), 64));
+            body.Children.Add(new PDBlock(new PDEditor(name, rule.Text, value =>
+                ChangeRule(index, draft => new LateRule(draft.After, draft.Then, value)), 64)));
         }
-        body.Children.Add(remove);
-        return new PDBlock(body);
+        return body;
+    }
+
+    private static ComboBox Choice<T>(string name, IEnumerable<(T Value, string Words)> choices, T value, Action<T> choose)
+    {
+        var box = new ComboBox { VerticalAlignment = VerticalAlignment.Center }.Named(name);
+        foreach (var (option, words) in choices)
+        {
+            box.Items.Add(new ComboBoxItem { Content = words, Tag = option });
+            if (EqualityComparer<T>.Default.Equals(value, option)) box.SelectedIndex = box.Items.Count - 1;
+        }
+        box.SelectionChanged += (_, _) => { if (box.SelectedItem is ComboBoxItem { Tag: T selected }) choose(selected); };
+        box.PreviewMouseWheel += (_, e) =>
+        {
+            if (e.Handled || box.IsDropDownOpen) return;
+            e.Handled = true;
+            (System.Windows.Media.VisualTreeHelper.GetParent(box) as UIElement)?.RaiseEvent(
+                new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent });
+        };
+        return box;
     }
 
     private void ChangeRule(int index, Func<LateRule, LateRule> edit)
@@ -259,11 +313,11 @@ internal sealed class ReminderEditor : ContentControl
         return line;
     }
 
-    private PDBlock Area(string name, string value, Func<Reminder, string, Reminder> change, Reminder.Field field, bool code = true)
+    private PDBlock Area(string name, string value, Func<Reminder, string, Reminder> change, Reminder.Field field, bool code = true, bool showLabel = true)
     {
         var editor = new PDEditor(name, value, text => Edit(r => change(r, text)), code: code);
         problems.Add((field, editor));
-        return new PDBlock(V(5, Text(name, PDFont.Body), editor));
+        return new PDBlock(showLabel ? V(5, Text(name, PDFont.Body), editor) : editor);
     }
 
     private TextBlock ProblemLine(Reminder.Field field)
@@ -301,7 +355,8 @@ internal sealed class ReminderEditor : ContentControl
         {
             shownError = problem;
             refusal.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
-            refusal.Child = problem is null ? null : new PDBanner(problem);
+            refusal.Text = problem ?? "";
+            refusal.ToolTip = problem;
             if (problem is not null) MainView.Announce(refusal, problem);
         }
         RefreshFacts();
@@ -310,17 +365,21 @@ internal sealed class ReminderEditor : ContentControl
         if (buttons == buttonState) return;
         buttonState = buttons;
         var focus = LiveFocus.Capture(footer);
-        footer.Children.Clear();
+        startActions.Children.Clear();
+        endActions.Children.Clear();
         foreach (var descriptor in buttons)
         {
+            var glyph = descriptor.Kind == ActionKind.CopyForAgent
+                ? descriptor.Label == Store.CopyForAgentTitle ? PDGlyph.Copy : PDGlyph.Check : null;
             var item = new PDButton(descriptor.Label, () => Invoke(descriptor.Kind), descriptor.Tip ?? descriptor.Label,
-                descriptor.Prominent ? PDButtonKind.Filled : PDButtonKind.Quiet, small: true)
+                descriptor.Prominent ? PDButtonKind.Filled : PDButtonKind.Quiet, small: true, glyph: glyph)
             {
                 IsEnabled = descriptor.Enabled && !running,
                 IsDefault = descriptor.Prominent,
             };
             AutomationProperties.SetAutomationId(item, descriptor.Kind.ToString());
-            footer.Children.Add(item);
+            var side = descriptor.Kind is ActionKind.Run or ActionKind.CopyForAgent ? startActions : endActions;
+            side.Children.Add(item);
         }
         focus?.Restore(footer);
     }
@@ -336,7 +395,7 @@ internal sealed class ReminderEditor : ContentControl
         facts.Child = V(12, from.Count == 0 ? null : new PDGroup("From session", from.Select(fact =>
             Fact(fact, fact.Label switch
             {
-                "Session ID" => Button("Copy Session ID", () => Copy(fact.Value, facts)),
+                "Session ID" => Button("Copy Session ID", () => Copy(fact.Value, facts), glyph: PDGlyph.Copy),
                 "Folder" when org?.OriginCwd is { } folder => Button("Show in File Explorer", () =>
                 {
                     if (!ExplorerSelection.SelectFolder(folder, store.Home))
@@ -344,7 +403,7 @@ internal sealed class ReminderEditor : ContentControl
                         error = "Couldn’t select the folder in File Explorer.";
                         Refresh();
                     }
-                }, "Select this folder in File Explorer"),
+                }, "Select this folder in File Explorer", PDGlyph.Folder),
                 _ => null,
             })).ToArray()), current.Count == 0 ? null : new PDGroup("Info", current.Select(fact =>
                 Fact(fact, fact.Label == "Last run" && log is not null && org is not null
@@ -394,6 +453,15 @@ internal sealed class ReminderEditor : ContentControl
         return true;
     }
 
-    private static PDButton Button(string name, Action clicked, string? tip = null) =>
-        new(name, clicked, tip ?? name, small: true);
+    internal static PDLine Toggle(string title, string symbol, bool value, Action<bool> changed)
+    {
+        var box = new CheckBox { IsChecked = value }.Named(title);
+        box.SetResourceReference(StyleProperty, "PD.Switch");
+        box.Checked += (_, _) => changed(true);
+        box.Unchecked += (_, _) => changed(false);
+        return new PDLine(title, control: box, glyph: AppLook.Glyph(symbol));
+    }
+
+    private static PDButton Button(string name, Action clicked, string? tip = null, string? glyph = null, bool menu = false) =>
+        new(name, clicked, tip ?? name, small: true, glyph: glyph, menu: menu) { HorizontalAlignment = HorizontalAlignment.Left };
 }

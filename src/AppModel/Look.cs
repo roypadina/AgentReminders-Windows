@@ -91,12 +91,12 @@ internal static class Look
         ReminderState.Done => Tone.Done,
         _ => Tone.Quiet,
     };
-    internal static Pill Failed(Reminder r) => new(r.Action == ReminderAction.Command ? "Run failed" : "Launch failed", Tone.Fix, "Failed");
+    internal static Pill Failed(Reminder r) => new(r.Action == ReminderAction.Command ? "Run failed" : "Launch failed", Tone.Fix, "Failed", "exclamationmark.triangle");
     internal static Pill? AgentPill(Reminder r) => r.AgentPhase switch
     {
-        Reminder.Phase.Ran => new("Automation ran", Tone.Waiting),
-        Reminder.Phase.Seen => new("Agent on it", Tone.Waiting),
-        Reminder.Phase.Done => new("Agent done", Tone.Done),
+        Reminder.Phase.Ran => new("Automation ran", Tone.Waiting, Symbol: "bolt.circle"),
+        Reminder.Phase.Seen => new("Agent on it", Tone.Waiting, Symbol: "eye"),
+        Reminder.Phase.Done => new("Agent done", Tone.Done, Symbol: "checkmark.circle"),
         _ => null,
     };
 }
