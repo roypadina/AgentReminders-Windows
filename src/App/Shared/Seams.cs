@@ -27,6 +27,8 @@ internal interface IHostActions
     /// <summary>The kit's own rows for Settings › General: updates, and usage data. Null where the kit has nothing to show (tests).</summary>
     System.Windows.FrameworkElement? UpdateSettings();
     System.Windows.FrameworkElement? UsageSettings();
+    /// <summary>The kit remembers the last folder used by the dialog.</summary>
+    string? ChooseFolder(System.Windows.Window? owner = null) => null;
     bool StartsWithWindows { get; set; }
     /// <summary>Where `agent-reminders` is, and whether a new terminal finds it by its name.</summary>
     (string Path, bool OnPath) CommandLine { get; }
