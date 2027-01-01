@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Shapes;
 using PadinaDesign;
 using static PadinaDesign.PD;
 
@@ -55,15 +56,11 @@ internal sealed class StatusPanel : DockPanel
         var before = previous;
         previous = current;
 
-        if (before?.Header != current.Header)
-            list.Header = new PDHeader(current.Header.Sentence,
-                current.Header.Chips.Select(c => new PDCount(Role(c.Tone), c.Count, c.Label)).ToArray(),
-                status: current.Header.Paused ?? "", more: menu).Named("Agent Reminders. " + current.Header.Sentence);
+        if (before is null || before.Header != current.Header || before.FileProblem != current.FileProblem)
+            list.Header = BuildHeader(current.Header);
 
-        if (before is null || before.FileProblem != current.FileProblem || (before.Empty is null) != (current.Empty is null))
-            list.Bar = current.Empty is null || current.FileProblem is not null ? V(5,
-                current.FileProblem is { } warning ? new PDBanner(warning) : null,
-                current.Empty is null ? NewButton("New Reminder", !store.ChangesOff) : null).Margin(12, 7, 12, 7) : null;
+        if (before is null || before.FileProblem != current.FileProblem)
+            list.Bar = current.FileProblem is { } warning ? new PDBanner(warning).Margin(12, 7, 12, 7) : null;
 
         if (before is null || before.Due != current.Due || before.Upcoming != current.Upcoming ||
             before.UpcomingCount != current.UpcomingCount || before.Empty != current.Empty)
@@ -93,10 +90,44 @@ internal sealed class StatusPanel : DockPanel
         {
             FrameworkElement end = current.UndoLine is { } undo ? new PDUndo(undo, "Undo", () => invoke(new("Undo", ActionKind.Undo)))
                 : current.CopyConfirmation is { } copy ? Text(copy, PDFont.Meta, PDColor.SecondaryInk, wrap: true)
-                : new PDButton("Open Agent Reminders", () => invoke(new("Open Agent Reminders", ActionKind.OpenMain)), "Open the reminders window", small: true);
+                : new PDButton("Open Agent Reminders", () => invoke(new("Open Agent Reminders", ActionKind.OpenMain)), "Open the reminders window", small: true)
+                    { HorizontalAlignment = HorizontalAlignment.Left };
             AutomationProperties.SetLiveSetting(end, AutomationLiveSetting.Polite);
             footer.Child = V(0, Hairline(), end.Margin(12, 7, 12, 9));
         }
+    }
+
+    private PDHeader BuildHeader(PanelHeader content)
+    {
+        var header = new PDHeader(content.Sentence,
+            content.Chips.Select(c => new PDCount(Role(c.Tone), c.Count, c.Label)).ToArray(),
+            status: content.Paused ?? "", more: menu).Named("Agent Reminders. " + content.Sentence);
+
+        // The kit puts More over both the full and collapsed header. Use the same slot and reserve room in both faces.
+        if (header.Child is Grid face && face.Children.OfType<PDButton>().SingleOrDefault() is { } more)
+        {
+            var add = PDButton.OnlyIcon(PDGlyph.Add, "New Reminder", () => invoke(new("New Reminder", ActionKind.New)), PDButtonKind.OnHero)
+                .Named("New Reminder", "Ctrl+N").Tip("New Reminder (Ctrl+N)");
+            add.IsEnabled = !store.ChangesOff;
+            add.Opacity = add.IsEnabled ? 1 : 0.5;
+            add.Content = new Grid
+            {
+                Children =
+                {
+                    new Ellipse { Width = 14, Height = 14, StrokeThickness = 1.2 }.Color(Shape.StrokeProperty, PDColor.Accent),
+                    Icon(PDGlyph.Add, 8, PDColor.Accent),
+                },
+            };
+            (add.HorizontalAlignment, add.VerticalAlignment) = (more.HorizontalAlignment, more.VerticalAlignment);
+            add.Margin = new Thickness(0, more.Margin.Top, more.Margin.Right + more.Width, 0);
+            foreach (var section in face.Children.OfType<FrameworkElement>().Where(child => child != more))
+            {
+                var margin = section.Margin;
+                section.Margin = new Thickness(margin.Left, margin.Top, margin.Right + add.Width, margin.Bottom);
+            }
+            face.Children.Insert(face.Children.IndexOf(more), add);
+        }
+        return header;
     }
 
     private PDButton NewButton(string label, bool enabled) =>
@@ -108,27 +139,32 @@ internal sealed class StatusPanel : DockPanel
         var primary = Button(content.Action, row.ID);
         var done = content.Done is { } secondary ? Button(secondary, row.ID) : null;
         var details = new ActionButton("Show Details", ActionKind.Details, Tip: "Show it in the window", Symbol: "macwindow");
+        void ShowDetails() => invoke(new(details.Label, details.Kind, ReminderID: row.ID));
+
+        var pills = new PDFlow(6, [.. DuePills(content)]);
         FrameworkElement steps;
         if (content.Step is { } step)
         {
             var words = Runs(PDFont.Body, ("First: ", PDColor.SecondaryInk, false), (step, PDColor.Ink, true));
             words.TextWrapping = TextWrapping.Wrap;
             var box = Box(V(6, words, new PDFlow(6, primary, Button(details, row.ID), done)), PDColor.Soft, PDRadius.Quote, 10, 8);
-            steps = V(6, new PDFlow(6, [.. DuePills(content)]), box);
+            steps = V(6, pills, box);
         }
         else
         {
-            var show = PDButton.OnlyIcon(AppLook.Glyph("macwindow"), details.Label, () =>
-                invoke(new(details.Label, details.Kind, ReminderID: row.ID)), size: 13)
-                .Named(details.Label, details.Tip!).Tip(details.Tip!);
-            show.Width = 22;
-            show.Height = 26;
-            show.VerticalAlignment = VerticalAlignment.Bottom;
-            steps = Fill(new PDFlow(5, [.. DuePills(content), primary, done]), right: show);
+            steps = new RowActions(pills, new PDFlow(5, primary, done));
         }
-        return dueControls[row.ID] = new PDRow(Sign(row.Tone, row.Symbol), row.Title, row.Strong, when: row.Age,
-            line: V(4, Line(row), steps).Margin(0, 1), titleLines: 2)
+
+        var show = PDButton.OnlyIcon(AppLook.Glyph("macwindow"), details.Label, ShowDetails, size: 13)
+            .Color(Control.ForegroundProperty, PDColor.Accent).Tip(details.Tip!);
+        show.Width = 22;
+        show.Height = 18;
+        show.Focusable = false; // Enter invokes the row and the menu also exposes Show Details.
+        show.Visibility = Visibility.Hidden;
+        var (title, age) = Title(row, show);
+        var card = new PDRow(Sign(row.Tone, row.Symbol), "", line: V(1, title, V(4, Line(row), steps).Margin(0, 1)))
         {
+            Launch = ShowDetails,
             Key = row.ID,
             Menu = () => content.Menu.Select(entry => StatusItem.Render(entry, invoke)),
             Details = () => new PDDetails(facts: content.Facts.Select(fact => new PDFact(fact.Label, fact.Value)),
@@ -143,16 +179,74 @@ internal sealed class StatusPanel : DockPanel
                 }
                 else if (model.ExpandedID == row.ID) model.Hide();
             },
-        }.Named(SpokenName(row));
+        }.Named(SpokenName(row), "Show Details (Enter)");
+        card.MouseEnter += (_, _) => (show.Visibility, age.Visibility) = (Visibility.Visible, Visibility.Hidden);
+        card.MouseLeave += (_, _) => (show.Visibility, age.Visibility) = (Visibility.Hidden, Visibility.Visible);
+        return dueControls[row.ID] = card;
     }
 
-    private PDRow BuildUpcoming(ReminderRow row) => new PDRow(Sign(row.Tone, row.Symbol), row.Title, false, when: row.Age,
-        line: Line(row), titleLines: 2)
+    private PDRow BuildUpcoming(ReminderRow row) => new PDRow(Sign(row.Tone, row.Symbol), "",
+        line: V(1, Title(row).Title, Line(row)))
     {
         Key = row.ID,
         Toggle = () => invoke(new("Show Details", ActionKind.Details, ReminderID: row.ID)),
         Launch = () => invoke(new("Show Details", ActionKind.Details, ReminderID: row.ID)),
     }.Named(SpokenName(row));
+
+    private static (FrameworkElement Title, TextBlock Age) Title(ReminderRow row, PDButton? show = null)
+    {
+        var name = Said(row.Title, row.Strong ? PDFont.Title : PDFont.TitleCalm, lines: 2);
+        var age = Text(row.Age, PDFont.Meta, PDColor.SecondaryInk).Margin(0, 2);
+        if (show is null && row.Age.Length == 0) return (name, age);
+        age.HorizontalAlignment = HorizontalAlignment.Right;
+        var trailing = new Grid { VerticalAlignment = VerticalAlignment.Top, Children = { age } };
+        if (show is not null)
+        {
+            show.HorizontalAlignment = HorizontalAlignment.Right;
+            show.VerticalAlignment = VerticalAlignment.Top;
+            trailing.Children.Add(show);
+        }
+        return (Fill(name, right: trailing.Margin(8)), age);
+    }
+
+    /// <summary>Keep the actions at the right edge, moving them together below the status when they need another line.</summary>
+    private sealed class RowActions : Panel
+    {
+        private const double Gap = 5;
+        private readonly FrameworkElement status, actions;
+
+        internal RowActions(FrameworkElement status, FrameworkElement actions)
+        {
+            (this.status, this.actions) = (status, actions);
+            Children.Add(status);
+            Children.Add(actions);
+        }
+
+        private bool Fits(double width) => status.DesiredSize.Width + Gap + actions.DesiredSize.Width <= width;
+
+        protected override Size MeasureOverride(Size room)
+        {
+            status.Measure(room);
+            actions.Measure(room);
+            var (left, right) = (status.DesiredSize, actions.DesiredSize);
+            return Fits(room.Width)
+                ? new(left.Width + Gap + right.Width, Math.Max(left.Height, right.Height))
+                : new(Math.Max(left.Width, right.Width), left.Height + Gap + right.Height);
+        }
+
+        protected override Size ArrangeOverride(Size room)
+        {
+            var (left, right) = (status.DesiredSize, actions.DesiredSize);
+            var leftWidth = Math.Min(left.Width, room.Width);
+            var rightWidth = Math.Min(right.Width, room.Width);
+            var together = Fits(room.Width);
+            var height = Math.Max(left.Height, right.Height);
+            status.Arrange(new Rect(0, together ? (height - left.Height) / 2 : 0, leftWidth, left.Height));
+            actions.Arrange(new Rect(room.Width - rightWidth,
+                together ? (height - right.Height) / 2 : left.Height + Gap, rightWidth, right.Height));
+            return room;
+        }
+    }
 
     private static string SpokenName(ReminderRow row) =>
         string.Join(", ", new[] { row.Title, row.Kind, row.Age }.Concat(row.Pills.Select(pill => pill.Label))

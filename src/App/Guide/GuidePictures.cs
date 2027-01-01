@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -78,9 +79,30 @@ internal static class GuidePictures
     internal static FrameworkElement Agents()
     {
         var settings = new SettingsViews(Fixtures.EmptyStore(), new GuideHost(), SettingsPage.Agents).Root;
+        // Fixtures cannot install. Show the normal enabled faces on inert stand-ins, without reading agent folders.
+        foreach (var button in InstallButtons(settings).ToArray())
+        {
+            if (LogicalTreeHelper.GetParent(button) is not PDFlow status) continue;
+            var id = AutomationProperties.GetAutomationId(button);
+            var face = new PDButton("Install", () => { }, "Add it for this agent", small: true) { Focusable = false };
+            AutomationProperties.SetAutomationId(face, id);
+            face.Named($"Install {id}");
+            var index = status.Children.IndexOf(button);
+            status.Children.RemoveAt(index);
+            status.Children.Insert(index, face);
+        }
         settings.Width = 690;
         settings.Height = 345;
         return Picture(settings);
+    }
+
+    private static IEnumerable<PDButton> InstallButtons(DependencyObject root)
+    {
+        if (root is PDButton button && AutomationProperties.GetAutomationId(button) is "Claude Code skill" or "Codex AGENTS.md note")
+            yield return button;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var match in InstallButtons(child))
+                yield return match;
     }
 
     internal static FrameworkElement Automatic()
