@@ -263,24 +263,25 @@ public sealed class FollowupTests
         using var folder = new TestFolder();
         var clock = new Clock();
         using var store = new ModelFakes().Store(Seed(folder), clock, home: folder.Path);
+        var share = OperatingSystem.IsWindows() ? @"\\sample\share\" : "/share/";
         var asked = 0;
-        var model = new EditorModel(store, new(Template: Row(folder, clock) with { Cwd = "/share/a", DueAt = clock.Now.Plus(60) }))
+        var model = new EditorModel(store, new(Template: Row(folder, clock) with { Cwd = share + "a", DueAt = clock.Now.Plus(60) }))
         {
-            IsRemote = path => path.StartsWith("/share", StringComparison.Ordinal), TypingPause = TimeSpan.FromMilliseconds(50),
-            Exists = path => { Interlocked.Increment(ref asked); return path == "/share/good"; },
+            IsRemote = path => path.StartsWith(share, StringComparison.Ordinal), TypingPause = TimeSpan.FromMilliseconds(50),
+            Exists = path => { Interlocked.Increment(ref asked); return path == share + "good"; },
         };
         var told = new TaskCompletionSource();
         model.FolderChecked += () => told.TrySetResult();
-        foreach (var text in new[] { "/share/b", "/share/ba", "/share/bad" })
+        foreach (var text in new[] { "b", "ba", "bad" })
         {
-            model.Update(r => r with { Cwd = text });
+            model.Update(r => r with { Cwd = share + text });
             Assert.True(model.CanSave);
             Assert.Equal(0, asked);
         }
         await told.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(1, asked);
         Assert.Equal(Reminder.Field.Folder, Assert.Single(model.Problems).Field);
-        model.Update(r => r with { Cwd = "/share/worse" });
+        model.Update(r => r with { Cwd = share + "worse" });
         Assert.False(model.Save()); // not answered yet: Save asks for itself
         Assert.Empty(store.Reminders);
     }
