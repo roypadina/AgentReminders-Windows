@@ -13,3 +13,4 @@ Twin compares against `87b107d6d74db0869fed3ecab18ec9e49af64541`. The maintainer
 | Ghostty launcher | – | 2027-01-01 | not for Windows: the Mac launcher depends on macOS terminal integration |
 | cmux launcher | – | 2027-01-01 | not for Windows: the Mac launcher targets the macOS app |
 | Test vectors from the Mac code, and one agents' guide for both systems | `53fa58e` | 2027-01-01 | done `e3fc712` |
+| Notification History: every pop-up with what happened to it, and its buttons | `a46d368`, `341398c`, `d4bafa9`, `f629bbe` | 2027-01-01 | to do |
