@@ -334,7 +334,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         }
 
         public void End(Guid id, EndedBy who, Why why) => view.End(id, who, why);
-        public void Sound() => System.Media.SystemSounds.Asterisk.Play();
+        public void Sound() => view.Sound();  // played when the pop-up is really there
         public void Announce(string text) => view.Announce(text);
     }
 }
