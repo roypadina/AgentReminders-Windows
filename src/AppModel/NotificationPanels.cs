@@ -3,7 +3,7 @@ namespace AgentReminders;
 internal enum NoticeKind { Reminder, Ran, Mark, Note, Preview, Block }
 
 internal sealed record AlertItem(Guid ID, NoticeKind Kind, Reminder? Reminder = null, PopupCase? Preview = null,
-    string? Title = null, string? Text = null, string? File = null, Reminder.AgentMark? Mark = null, DateTimeOffset? ShownAt = null)
+    string? Title = null, string? Text = null, string? File = null, Reminder.AgentMark? Mark = null)
 {
     internal static AlertItem Due(Reminder r) => new(ReminderNotices.Id(r), NoticeKind.Reminder, r);
 }
@@ -16,7 +16,14 @@ internal sealed record PopupView(AlertItem? Item, PopupStyle Style, bool Expande
 
 internal sealed class NotificationPanels(Store store, INotifications output)
 {
-    private readonly List<AlertItem> ran = [], marks = [];
+    // Keep lifetimes out of PopupView so acknowledging delivery never rebuilds a row under the pointer.
+    private sealed record MarkNotice(AlertItem Item, DateTimeOffset FreshUntil)
+    {
+        internal DateTimeOffset? ShownAt { get; set; }
+    }
+
+    private readonly List<AlertItem> ran = [];
+    private readonly List<MarkNotice> marks = [];
     private readonly Dictionary<string, DateTimeOffset> sounded = new(StringComparer.Ordinal);
     private readonly HashSet<Guid> collapsed = [];
     private List<AlertItem> items = [];
@@ -29,8 +36,8 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     internal bool IsEmpty => View.Item is null;
     private bool Held => pointer || menu || dragging;
 
-    internal DateTimeOffset? NextChange => marks.Where(m => !Held && m.ShownAt is not null)
-        .Select(m => m.ShownAt?.Plus(PopupPrefs.MarkSeconds))
+    internal DateTimeOffset? NextChange => marks.Where(m => m.ShownAt is null || !Held)
+        .Select(m => (DateTimeOffset?)(m.ShownAt?.Plus(PopupPrefs.MarkSeconds) ?? m.FreshUntil))
         .Concat(items.Where(i => i.Kind == NoticeKind.Reminder && i.Reminder is { SnoozedUntil: null })
             .Select(i => i.Reminder?.FireAt.Plus(PopupStyles.UnhandledAfter)))
         .Where(x => x > store.Now).Min();
@@ -43,14 +50,15 @@ internal sealed class NotificationPanels(Store store, INotifications output)
             Remove(item, EndedBy.App, Why.Resolved);
         foreach (var mark in marks.ToArray())
         {
-            if (store.Reminder(mark.Reminder!.Id) is null) Remove(mark, EndedBy.Elsewhere, Why.Resolved);
-            else if (PopupPrefs.MarkExpired(mark.ShownAt!.Value, store.Now, Held)) Remove(mark, EndedBy.App, Why.TimedOut);
+            if (store.Reminder(mark.Item.Reminder!.Id) is null) Remove(mark.Item, EndedBy.Elsewhere, Why.Resolved);
+            else if (mark.ShownAt is { } shown ? PopupPrefs.MarkExpired(shown, store.Now, Held) : mark.FreshUntil <= store.Now)
+                Remove(mark.Item, EndedBy.App, Why.TimedOut);
         }
-        var due = store.IsPaused ? [] : store.PanelDue.Where(r => !marks.Any(m => m.ID == ReminderNotices.Id(r))).Select(AlertItem.Due).ToList();
+        var due = store.IsPaused ? [] : store.PanelDue.Where(r => !marks.Any(m => m.Item.ID == ReminderNotices.Id(r))).Select(AlertItem.Due).ToList();
         var fresh = due.Where(d => !items.Any(i => SameFire(i, d))).ToArray();
         foreach (var item in items.Where(i => i.Kind == NoticeKind.Reminder && !due.Any(d => SameFire(i, d))).ToArray())
             Remove(item, EndedBy.App, Why.Replaced);
-        items = [.. due, .. ran, .. marks];
+        items = [.. due, .. ran, .. marks.Select(m => m.Item)];
         if (note is not null) items.Add(note);
         if (fresh.Length != 0)
         {
@@ -90,9 +98,34 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         if (existing is null && (store.IsPaused || !store.PopupPrefs.Shows(PopupPrefs.Kind.Marks, r))) return;
         if (existing is not null) Remove(existing, EndedBy.Agent,
             mark == Reminder.AgentMark.Dismissed ? Why.Dismissed : Why.Resolved);
-        foreach (var old in marks.Where(i => i.Reminder?.Id == r.Id).ToArray()) Remove(old, EndedBy.Agent, Why.Replaced);
-        marks.Add(new(existing?.ID ?? ReminderNotices.Id(r), NoticeKind.Mark, r, Mark: mark, ShownAt: store.Now));
-        Announce($"{NotificationContent.MarkWord(mark)}: {r.Title}");
+        foreach (var old in marks.Where(m => m.Item.Reminder?.Id == r.Id).ToArray()) Remove(old.Item, EndedBy.Agent, Why.Replaced);
+        var markedAt = mark switch
+        {
+            Reminder.AgentMark.Seen => r.SeenAt,
+            Reminder.AgentMark.Done => r.AgentDoneAt,
+            _ => r.ClosedAt,
+        };
+        marks.Add(new(new(existing?.ID ?? ReminderNotices.Id(r), NoticeKind.Mark, r, Mark: mark),
+            (markedAt ?? store.Now).Plus(Reminder.AgentMarkFreshSeconds)));
+    }
+
+    /// <summary>Starts a mark's lifetime only when its notification is visible, alone or in a group.</summary>
+    internal void Shown(IEnumerable<Guid> ids)
+    {
+        if (marks.Count == 0) return;
+        var visible = ids.ToHashSet();
+        var delivered = marks.Where(m => m.ShownAt is null && visible.Contains(m.Item.ID)).ToArray();
+        if (delivered.Length == 0) return;
+
+        var now = store.CurrentTime;
+        foreach (var mark in delivered)
+        {
+            if (now >= mark.FreshUntil) continue; // The store timer may be due in the same dispatcher turn.
+            mark.ShownAt = now;
+            Announce($"{NotificationContent.MarkWord(mark.Item.Mark!.Value)}: {mark.Item.Reminder!.Title}");
+        }
+        store.RefreshPresentation();
+        if (store.AppMode == Store.Mode.Fixture) Sync();
     }
 
     internal void ShowNote(string title, string text, string file = "reminders.json")
@@ -171,7 +204,7 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     {
         items.Remove(item);
         ran.Remove(item);
-        marks.Remove(item);
+        marks.RemoveAll(m => m.Item == item);
         if (note == item) note = null;
         if (preview == item) preview = null;
         output.End(item.ID, who, why);
