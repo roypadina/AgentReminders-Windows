@@ -1,7 +1,9 @@
 name: Agents
 
 on:
-  # by hand until the app is complete
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
