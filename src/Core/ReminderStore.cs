@@ -84,13 +84,30 @@ internal sealed class ReminderStore
 
     internal void Mutate(Action<ReminderFile> body) => Mutate(file => { body(file); return true; });
 
+    /// <summary>Saves the file as it is: the only sure answer to whether a change could be saved now.</summary>
+    internal bool CanSave()
+    {
+        lock (gate)
+        {
+            Busy = null;
+            if (Path is null) return true;
+            var started = Stopwatch.GetTimestamp();
+            using var held = TakeLock();
+            if (held is not null) return Read(Path, repair, started) is { } file && Write(file, Path, started);
+            Busy ??= Denied;
+            return false;
+        }
+    }
+
+    private string DeniedText => $"access denied: this program may not write to {Folder}; nothing was changed";
+
     private IDisposable? TakeLock()
     {
         Denied = null;
         try { return Files.Lock(System.IO.Path.Combine(Folder!, "reminders.lock"), lockWait ?? TimeSpan.FromSeconds(10)); }
         catch (UnauthorizedAccessException)
         {
-            Denied = $"access denied: this program may not write to {Folder}; nothing was changed";
+            Denied = DeniedText;
             return null;
         }
         catch (Exception e) when (e is IOException or TimeoutException)
@@ -158,6 +175,7 @@ internal sealed class ReminderStore
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             Busy = $"could not save {path}: {e.Message}; nothing was changed";
+            if (e is UnauthorizedAccessException && !Files.CanCreateIn(Folder!)) Denied = DeniedText;
             return false;
         }
     }

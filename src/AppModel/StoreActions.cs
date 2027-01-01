@@ -12,7 +12,7 @@ internal sealed partial class Store
     }
 
     private bool Apply(IEnumerable<string> ids, string undo, Func<Reminder, Reminder> operation, Why? why = null,
-        EndedBy who = EndedBy.You, IReadOnlyList<Reminder>? shown = null, ActionKind kind = ActionKind.None)
+        EndedBy who = EndedBy.You, IReadOnlyList<Reminder>? shown = null, ActionKind kind = ActionKind.None, Action<Reminder>? done = null)
     {
         var stale = false;
         var wanted = ids.ToHashSet(StringComparer.Ordinal);
@@ -46,6 +46,7 @@ internal sealed partial class Store
         if (stale) { Sync(handle: false); return false; }
         if (why is { } reason)
             foreach (var r in changed) Panels.EndReminder(r, who, reason);
+        if (done is not null) changed.ForEach(done);
         Sync();
         return changed.Count > 0;
     }
@@ -206,19 +207,15 @@ internal sealed partial class Store
         return true;
     }
 
-    internal bool ReopenShown(IReadOnlyList<Reminder> shown)
+    internal bool ReopenShown(IReadOnlyList<Reminder> shown) => Apply(shown.Select(r => r.Id), "Reopen", r =>
     {
-        foreach (var r in shown) DropTurns(r.Id);
-        return Apply(shown.Select(r => r.Id), "Reopen", r =>
-        {
-            var reopened = r.Reopened();
-            if (!reopened.Auto || reopened.State(Now) != ReminderState.Due) return reopened;
-            // Bring it back for a click, even if the repeat has a newer due time.
-            var pending = new List<Reminder> { reopened };
-            global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar);
-            return pending[0];
-        }, shown: shown);
-    }
+        var reopened = r.Reopened();
+        if (!reopened.Auto || reopened.State(Now) != ReminderState.Due) return reopened;
+        // Bring it back for a click, even if the repeat has a newer due time.
+        var pending = new List<Reminder> { reopened };
+        global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar);
+        return pending[0];
+    }, shown: shown, done: r => DropTurns(r.Id));
 
     internal async Task<bool> CopyForAgent(string id, CopyFeedback feedback = CopyFeedback.Menu)
     {

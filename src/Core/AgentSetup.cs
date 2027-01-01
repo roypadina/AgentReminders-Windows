@@ -28,9 +28,8 @@ internal static class AgentSetup
 
         Codex's usual sandbox lets a command write only inside the workspace, and `agent-reminders` saves to
         `%LOCALAPPDATA%\AgentReminders`. Unless your permissions already allow that folder, ask the user for approval to run it
-        outside the sandbox each time it changes something (every command but `list`, `show`, `setup guide` and `setup status`),
-        and say why. After an `access denied` nothing was changed: ask for the approval and run the command again. Never change
-        the sandbox settings or Codex's configuration yourself.
+        outside the sandbox each time it changes something, and say why. After an `access denied` nothing was changed: ask for
+        the approval and run the command again. Never change the sandbox settings or Codex's configuration yourself.
 
         To come back to this same session, use `--resume "$env:CODEX_THREAD_ID" --agent codex` (your own thread id), not
         `--resume-self`, which works only in Claude Code, and not `--new-session`.

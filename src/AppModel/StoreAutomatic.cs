@@ -24,24 +24,42 @@ internal sealed partial class Store
         ? Path.Combine(folder, FormattableString.Invariant($"auto-{Path.GetFileName(File.Path)}-{r.Id}-{r.DueAt.UtcTicks}-{r.FireAt.UtcTicks}.claim"))
         : null;
 
-    /// <summary>The claims of this planned time, whichever snooze of it they were for.</summary>
-    private static IEnumerable<string> Claims(string[] files, string path)
-    {
-        var time = path[..path.LastIndexOf('-')];
-        return files.Where(file => file.StartsWith(time + "-", StringComparison.Ordinal) || file == time + ".claim");
-    }
+    private static string PlannedTime(string claim) => claim[..claim.LastIndexOf('-')];
 
-    private static string[] ClaimFiles(string folder)
+    /// <summary>The claims by planned time, whichever snooze of it they were for. Throws when the folder cannot be listed.</summary>
+    private static ILookup<string, string> ClaimsByTime(string folder)
     {
-        try { return Directory.GetFiles(folder, "auto-*.claim"); }
-        catch (Exception error) when (PreferenceProblem(error)) { return []; }
+        string[] files;
+        try { files = Directory.GetFiles(folder, "auto-*.claim"); }
+        catch (DirectoryNotFoundException) { files = []; }
+        // An earlier version ended the name with the planned time.
+        return files.SelectMany(file => new[] { (Time: PlannedTime(file), file), (Time: file[..^".claim".Length], file) })
+            .ToLookup(entry => entry.Time, entry => entry.file, StringComparer.Ordinal);
     }
 
     private void ReleaseTime(Reminder notice)
     {
         if (ClaimPath(notice) is not { } path) return;
-        foreach (var file in Claims(ClaimFiles(Path.GetDirectoryName(path)!), path).ToArray()) DeleteClaim(file);
+        ILookup<string, string>? claims = null;
+        try { claims = ClaimsByTime(Path.GetDirectoryName(path)!); }
+        catch (Exception error) when (PreferenceProblem(error)) { }
+        foreach (var file in claims?[PlannedTime(path)] ?? [path]) DeleteClaim(file);
     }
+
+    /// <summary>A run of this planned time started before the app ended, and it was snoozed since: nobody knows how far it came.</summary>
+    private bool StartedEarlier(string path, ILookup<string, string> claims) => claims[PlannedTime(path)].Any(file =>
+    {
+        if (spentClaims.Contains(file)) return false;
+        try { return Files.Read(file, TimeSpan.Zero) is { } other && Started(path, other); }
+        catch (Exception error) when (PreferenceProblem(error)) { return true; }
+    });
+
+    private static bool Started(string path, byte[] claim) => Encoding.UTF8.GetString(claim) is var token && AgentRun.IsValidID(token) &&
+        System.IO.File.Exists(AgentRun.StartedPath(Path.GetDirectoryName(path)!, token));
+
+    /// <summary>False: this planned time was claimed or started before. Throws when that cannot be told; then nothing may run by itself.</summary>
+    private bool TakeClaim(Reminder r, string runID) => ClaimPath(r) is not { } path ||
+        !StartedEarlier(path, ClaimsByTime(Path.GetDirectoryName(path)!)) && Files.Claim(path, Encoding.UTF8.GetBytes(runID));
 
     private void ReleaseClaim(Reminder notice)
     {
@@ -60,8 +78,9 @@ internal sealed partial class Store
 
     private void RecoverInterrupted()
     {
-        if (AppMode != Mode.App || File.RunsDirectory is not { } folder) return;
+        if (File.RunsDirectory is not { } folder) return;
         foreach (var path in spentClaims.ToArray()) DeleteClaim(path);
+        ILookup<string, string>? claims = null;
         foreach (var (id, old) in interrupted.ToArray())
         {
             if (Reminder(id) is { Status: ReminderStatus.Scheduled } current && current.DueAt == old.DueAt) continue;
@@ -69,15 +88,6 @@ internal sealed partial class Store
             failures.Remove(id);
             ReleaseTime(old);
         }
-        string[]? files = null;
-        // Started before the app ended, and snoozed since: nobody knows how far it came, so it still waits for a click.
-        bool StartedEarlier(string path) => Claims(files ??= ClaimFiles(folder), path).Any(file =>
-        {
-            if (spentClaims.Contains(file)) return false;
-            try { return Files.Read(file, TimeSpan.Zero) is { } other && Started(Encoding.UTF8.GetString(other)); }
-            catch (Exception error) when (PreferenceProblem(error)) { return true; }
-        });
-        bool Started(string token) => AgentRun.IsValidID(token) && System.IO.File.Exists(AgentRun.StartedPath(folder, token));
         foreach (var r in Reminders)
         {
             if (r.Status != ReminderStatus.Scheduled || launching.Contains(r.Id) || WaitingForTurn(r) ||
@@ -88,8 +98,10 @@ internal sealed partial class Store
                 if (failures.TryGetValue(r.Id, out var failure)) failures[r.Id] = failure with { Automatic = r.Auto };
                 continue;
             }
+            try { claims ??= ClaimsByTime(folder); }
+            catch (Exception error) when (PreferenceProblem(error)) { return; } // TakeClaim lets nothing run until it can be listed.
             byte[]? claim;
-            try { claim = Files.Read(path, TimeSpan.Zero); }
+            try { claim = claims[PlannedTime(path)].Contains(path) ? Files.Read(path, TimeSpan.Zero) : null; }
             catch (Exception error) when (PreferenceProblem(error))
             {
                 // If we cannot tell whether this fire was claimed, leave it alone until we can read it.
@@ -97,12 +109,12 @@ internal sealed partial class Store
                 failures[r.Id] = new("Agent Reminders closed before this could run", Automatic: r.Auto);
                 continue;
             }
-            if (claim is null && !StartedEarlier(path))
+            if (claim is null && !StartedEarlier(path, claims))
             {
                 if (interrupted.Remove(r.Id)) failures.Remove(r.Id);
                 continue;
             }
-            var ran = claim is null || Started(Encoding.UTF8.GetString(claim));
+            var ran = claim is null || Started(path, claim);
             interrupted[r.Id] = r;
             failures[r.Id] = new(ran ? "Agent Reminders closed before the result was known" :
                 "Agent Reminders closed before this could run", Automatic: r.Auto);
@@ -142,8 +154,7 @@ internal sealed partial class Store
                     if (WaitsForClick(r)) continue;
                     var run = new AutomaticClaim(r, Guid.NewGuid().ToString("D"));
                     // Claim before saving handledAt so a crash leaves this fire for a click.
-                    if (ClaimPath(r) is { } path && !Files.Claim(path, Encoding.UTF8.GetBytes(run.RunID)))
-                        continue; // A claim is stronger evidence than an unhandled record.
+                    if (!TakeClaim(r, run.RunID)) continue; // A claim is stronger evidence than an unhandled record.
                     claimed.Add(run);
                 }
                 global::AgentReminders.Reminder.FollowSeries(list, at, Calendar, r => launching.Contains(r.Id));
@@ -185,6 +196,7 @@ internal sealed partial class Store
             Panels.ShowNote(cutOff.Count == 1 ? "Earlier run was interrupted" : "Earlier runs were interrupted",
                 "Agent Reminders closed before these ended. Their next time has come: " + string.Join(", ", cutOff));
         skippedAutomatic.UnionWith(plan.Skipped);
+        if (plan.Runs.Count > claimed.Count) RecoverInterrupted(); // says why it did not run
     }
 
     private async Task DrainAutomatic()
@@ -282,13 +294,13 @@ internal sealed partial class Store
             if (how == global::AgentReminders.Reminder.Handling.Expire) r = r.Closed(ReminderStatus.Expired, "rule", at);
             if (how == global::AgentReminders.Reminder.Handling.Run && !WaitsForClick(r))
             {
-                if (SameFire(r, queued.Notice) || ClaimPath(r) is not { } path) launch = r;
+                if (SameFire(r, queued.Notice)) launch = r;
                 else
                 {
                     try
                     {
                         // An existing claim may already have started this fire.
-                        if (Files.Claim(path, Encoding.UTF8.GetBytes(queued.RunID))) replacement = launch = r;
+                        if (TakeClaim(r, queued.RunID)) replacement = launch = r;
                     }
                     catch (Exception error) when (PreferenceProblem(error)) { panel = r; } // Without a claim only a click runs it.
                 }

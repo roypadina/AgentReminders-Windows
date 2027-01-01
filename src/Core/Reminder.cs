@@ -172,7 +172,8 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         return Encoding.UTF8.GetByteCount(text) > PromptMaxBytes ? "The prompt is longer than 32 KB" : null;
     }
 
-    internal ValueList<(Field Field, string Message)> Problems(DateTimeOffset? now = null, string? home = null, bool checkUnusedFolder = true)
+    internal ValueList<(Field Field, string Message)> Problems(DateTimeOffset? now = null, string? home = null, bool checkUnusedFolder = true,
+        Func<string, bool>? folderExists = null)
     {
         var found = new List<(Field, string)>();
         if (Text.TrimSpaces(Title).Length == 0) found.Add((Field.Title, "The title is empty"));
@@ -188,7 +189,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
             {
                 try
                 {
-                    LaunchPlanner.Directory(Cwd, home ?? Paths.Home(Paths.Environment));
+                    LaunchPlanner.Directory(Cwd, home ?? Paths.Home(Paths.Environment), folderExists);
                 }
                 catch (LaunchError) { found.Add((Field.Folder, LaunchError.BadWorkingDirectory(Cwd).Message)); }
             }

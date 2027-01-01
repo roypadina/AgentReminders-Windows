@@ -42,10 +42,10 @@ internal static partial class LaunchPlanner
     internal static string Expand(string raw, string home) => Paths.FromGitBash(Paths.Expand(Text.TrimSpaces(raw), home));
 
     /// <summary>Absolute, existing, no '..' segment, after '~' expansion.</summary>
-    internal static string Directory(string raw, string home)
+    internal static string Directory(string raw, string home, Func<string, bool>? exists = null)
     {
         var path = Expand(raw, home);
-        if (!Paths.IsAbsolute(path) || Paths.Parts(path).Contains("..") || !System.IO.Directory.Exists(path))
+        if (!Paths.IsAbsolute(path) || Paths.Parts(path).Contains("..") || !(exists ?? System.IO.Directory.Exists)(path))
             throw LaunchError.BadWorkingDirectory(path);
         return OperatingSystem.IsWindows() ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) : path;
     }

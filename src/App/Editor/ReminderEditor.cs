@@ -149,10 +149,15 @@ internal sealed class ReminderEditor : ContentControl
         Loaded += (_, _) =>
         {
             store.Changed += Refresh;
+            model.FolderChecked += Refresh;
             Refresh();
             if (!model.ReadOnly) title.Focus();
         };
-        Unloaded += (_, _) => store.Changed -= Refresh;
+        Unloaded += (_, _) =>
+        {
+            store.Changed -= Refresh;
+            model.FolderChecked -= Refresh;
+        };
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key != System.Windows.Input.Key.Escape || System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.None) return;

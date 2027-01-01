@@ -232,11 +232,7 @@ internal sealed partial class Store : IDisposable
         if (disposed) return;
         Now = clock.Now;
         var loaded = Load(observe: started);
-        if (loaded)
-        {
-            RetryRunResults();
-            RecoverInterrupted();
-        }
+        if (loaded) RetryRunResults();
         if (loaded && AppMode == Mode.App && Now.Since(lastPrune) > 86_400 &&
             (Reminders.All(r => r.Status == ReminderStatus.Scheduled || Now.Since(r.ClosedAt ?? Now) <= global::AgentReminders.Reminder.KeepClosed)
              || Change(null, list => global::AgentReminders.Reminder.Prune(list, Now), resync: false)))
@@ -353,12 +349,16 @@ internal sealed partial class Store : IDisposable
                 if (expected.Any(entry => !Unchanged(list.FirstOrDefault(r => r.Id == entry.Key), entry.Value, records[entry.Key]))) return;
                 opposite = global::AgentReminders.Reminder.Swap(list, records, keepRunState: false);
                 for (var i = 0; i < list.Count; i++)
-                    if (opposite.GetValueOrDefault(list[i].Id) is { } current && current != expected[current.Id])
+                {
+                    if (!opposite.TryGetValue(list[i].Id, out var current)) continue;
+                    if (current is not null && current != expected[current.Id])
                         list[i] = list[i] with
                         {
                             HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
                             AgentBy = current.AgentBy, AgentNote = current.AgentNote,
                         };
+                    list[i] = WaitingForClick(list[i]);
+                }
             }, resync: false))
             {
                 if (!ChangesOff) UndoManager.Retry();
@@ -386,6 +386,17 @@ internal sealed partial class Store : IDisposable
             AgentBy = current.AgentBy, AgentNote = current.AgentNote,
         };
 
+    /// <summary>Undo and Redo start nothing: what came due meanwhile, or ran early before the change, waits for a click.</summary>
+    private Reminder WaitingForClick(Reminder r)
+    {
+        if (r.Status != ReminderStatus.Scheduled || WaitingForTurn(r) || launching.Contains(r.Id)) return r;
+        var at = File.Path is null ? Now : Now.WholeSecond();
+        if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
+        if (ranBeforeEdit.Any(ran => SameFire(ran, r) && SameAction(ran, r))) return r.HandledAt >= r.FireAt ? r : r with { HandledAt = r.FireAt };
+        return r.NeedsHandling(at) && r.HandlingAt(at.Since(r.FireAt), allowed: true) == global::AgentReminders.Reminder.Handling.Run
+            ? r with { HandledAt = at } : r;
+    }
+
     private Reminder? OnDisk(Reminder? r) => r is null || File.Path is null ? r : global::AgentReminders.Reminder.FromJson(r.ToJson());
 
     internal void Undo()
@@ -411,13 +422,11 @@ internal sealed partial class Store : IDisposable
                 Panels.ShowNote("Reminders File Was Unreadable", File.RepairMessage ?? "Agent Reminders started with an empty list.", "reminders.json");
             }
             if (started && ChangesOff) CheckFile();
-            if (started && !IsPaused && heldNews is { } news)
-            {
-                heldNews = null;
-                Panels.ShowNote("Earlier run finished", news);
-            }
+            // A problem with the file keeps its place; the news waits behind it.
+            if (started && !IsPaused && heldNews is { } news && Panels.ShowNote("Earlier run finished", news) != Guid.Empty) heldNews = null;
             if (started && handle && AppMode == Mode.App)
             {
+                RecoverInterrupted();
                 handle = ReadPreferences();
                 HandleDue(readable: handle);
             }

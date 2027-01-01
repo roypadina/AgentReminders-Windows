@@ -29,14 +29,27 @@ internal sealed partial class Store
             Panels.ShowNote("It Runs by Itself", "This reminder will run after the one before it.", "");
             return null;
         }
-        DropTurns(id);
         if (AppMode == Mode.App)
         {
-            if (!r.NeedsHandling(Now)) return RunCore(r, startNew, automatic: null);
+            if (!r.NeedsHandling(Now))
+            {
+                // Nothing would know of a run that cannot be saved, and it would run again when it comes due.
+                if (!File.CanSave())
+                {
+                    ShowBusyAction();
+                    Sync(handle: false);
+                    return null;
+                }
+                DropTurns(id);
+                return RunCore(r, startNew, automatic: null);
+            }
             // A click can reach a due card before a refused handling pass has been retried.
             if (HandleManualFire(r, shown, kind) is { Status: ReminderStatus.Scheduled } ready &&
                 (shown is null || NotificationContent.Matches(shown, ready, kind)))
+            {
+                DropTurns(id);
                 return RunCore(ready, startNew, automatic: null);
+            }
             Sync(handle: false);
             return null;
         }
@@ -84,6 +97,7 @@ internal sealed partial class Store
     private readonly Dictionary<string, RunResult> pendingResults = [];
     private readonly Dictionary<string, Guid> pendingNotes = [];
     private string? heldNews;
+    private readonly List<Reminder> ranBeforeEdit = []; // edited while it ran: Undo may bring it back
 
     internal bool ResultPending(string id) => pendingResults.ContainsKey(id);
     internal string? PendingResultMessage(string id) => pendingResults.GetValueOrDefault(id) is not { } result ? null :
@@ -240,6 +254,7 @@ internal sealed partial class Store
         if (pendingNotes.Remove(id, out var note)) Panels.ClearNote(note);
 
         foreach (var (_, mark) in marks) Panels.ShowMark(outcome!, mark);
+        if (changedAction && failure is null) ranBeforeEdit.Add(notice);
         if (changedAction) // Sync shows it, after a pause when alerts are paused.
             heldNews = Look.Join("\n", heldNews, failure is null ? $"{notice.Title} ran before the reminder was edited."
                 : $"{notice.Title} failed before the reminder was edited. {failure}", warning);

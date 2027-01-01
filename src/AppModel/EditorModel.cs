@@ -53,7 +53,7 @@ internal sealed class EditorModel
         {
             var original = Original;
             var candidate = original is null ? ForAction(Draft) : Merge(opened, Draft, original, openedRecord);
-            return candidate.Problems(original?.DueAt == candidate.DueAt ? null : store.CurrentTime, store.Home, checkUnusedFolder: false);
+            return candidate.Problems(original?.DueAt == candidate.DueAt ? null : store.CurrentTime, store.Home, checkUnusedFolder: false, FolderExists);
         }
     }
 
@@ -61,8 +61,50 @@ internal sealed class EditorModel
 
     internal IEnumerable<(Reminder.Field Field, string Message)> VisibleProblems()
     {
-        savedProblems ??= openedRecord?.Problems(home: store.Home, checkUnusedFolder: false) ?? [];
+        savedProblems ??= openedRecord?.Problems(home: store.Home, checkUnusedFolder: false, folderExists: FolderExists) ?? [];
         return Problems.Where(problem => triedSave || touched.Contains(problem.Field) || savedProblems.Contains(problem));
+    }
+
+    /// <summary>A folder on the network can take many seconds to answer: it is asked in the background, and counts as there until it has.</summary>
+    internal Func<string, bool> IsRemote { get; init; } = OnNetwork;
+    internal Func<string, bool> Exists { get; init; } = Directory.Exists;
+    internal TimeSpan TypingPause { get; init; } = TimeSpan.FromMilliseconds(400);
+    internal event Action? FolderChecked;
+    private readonly Dictionary<string, (bool Exists, long At)> remoteFolders = new(StringComparer.OrdinalIgnoreCase);
+    private string? asked;
+
+    private bool FolderExists(string path)
+    {
+        if (!IsRemote(path)) return Exists(path);
+        var known = remoteFolders.TryGetValue(path, out var folder);
+        // A missing one may be there by now.
+        if (asked != path && (!known || !folder.Exists && Environment.TickCount64 - folder.At > 5000)) _ = Ask(asked = path);
+        return !known || folder.Exists;
+    }
+
+    private async Task Ask(string path)
+    {
+        await Task.Delay(TypingPause);
+        if (asked != path) return;
+        var exists = await Task.Run(() => Exists(path));
+        if (asked != path) return;
+        Answered(path, exists);
+        FolderChecked?.Invoke();
+    }
+
+    private void Answered(string path, bool exists)
+    {
+        remoteFolders[path] = (exists, Environment.TickCount64);
+        asked = null;
+        savedProblems = null;
+    }
+
+    private static bool OnNetwork(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)) return true;
+        try { return Path.GetPathRoot(path) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network; }
+        catch (ArgumentException) { return false; }
     }
 
     internal const string CommandCaption = "Runs in PowerShell in this folder, without the agent's variables. Stopped after 10 minutes; its output is kept for 7 days.";
@@ -224,6 +266,8 @@ internal sealed class EditorModel
     internal bool Save()
     {
         triedSave = true;
+        _ = Problems; // asks for the folder
+        if (asked is { } folder) Answered(folder, Exists(folder));
         if (request.ReminderID is { } id)
         {
             if (store.ChangesOff) { Refusal = store.ChangeRefusal; return false; }

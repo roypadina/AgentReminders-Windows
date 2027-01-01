@@ -161,7 +161,7 @@ internal static class Files
     }
 
     /// <summary>Asked with a new name, so that no other program's lock or delete can be the reason for a no.</summary>
-    private static bool CanCreateIn(string folder)
+    internal static bool CanCreateIn(string folder)
     {
         try
         {

@@ -174,12 +174,15 @@ public sealed class TerminalLauncherTests : IDisposable
         var id = LaunchPlannerTests.NewId;
         var old = test.Write("", "runs", id + ".prompt.md");
         var recent = test.Write("", "runs", id + ".started");
+        var words = test.Write("", "runs", id + ".words");
         var unrelated = test.Write("", "runs", "a.log");
         var now = DateTimeOffset.UtcNow;
         File.SetLastWriteTimeUtc(old, now.AddDays(-8).UtcDateTime);
         File.SetLastWriteTimeUtc(unrelated, now.AddDays(-8).UtcDateTime);
+        File.SetLastWriteTimeUtc(words, now.AddMinutes(-2).UtcDateTime); // what an agent said stays only until its card shows it
         TerminalLauncher.RemoveOldRuns(Runs, now);
         Assert.False(File.Exists(old));
+        Assert.False(File.Exists(words));
         Assert.True(File.Exists(recent));
         Assert.True(File.Exists(unrelated));
     }

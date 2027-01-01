@@ -14,7 +14,7 @@ internal interface ILauncher
 /// <summary>Writes the run before opening a window. Only agent-run can confirm the agent started.</summary>
 internal sealed class TerminalLauncher(string runsDir, string? program = null) : ILauncher
 {
-    private static readonly TimeSpan Keep = TimeSpan.FromDays(7);
+    private static readonly TimeSpan Keep = TimeSpan.FromDays(7), KeepWords = TimeSpan.FromMinutes(1);
     internal static readonly TimeSpan StartupWindow = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WordsLimit = TimeSpan.FromSeconds(1);
     private static readonly string[] RunFiles = [".json", ".prompt.md", ".claimed", ".started", ".exit", ".error", ".words", ".lock"];
@@ -148,13 +148,18 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
     private async Task<string?> Words(string id)
     {
         var path = AgentRun.WordsPath(runsDir, id);
-        for (var clock = Stopwatch.StartNew(); clock.Elapsed < WordsLimit; await Task.Delay(20))
-            if (File.Exists(path) && Files.Read(path) is { } words)
-            {
-                Files.Delete(path, TimeSpan.Zero);
-                return Encoding.UTF8.GetString(words).TrimEnd();
-            }
-        return null;
+        string? said = null;
+        for (var clock = Stopwatch.StartNew(); said is null && clock.Elapsed < WordsLimit; await Task.Delay(20))
+            try { said = Files.Read(path, TimeSpan.Zero) is { } words ? Encoding.UTF8.GetString(words).TrimEnd() : null; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        if (said is null || !Forget(path)) _ = Task.Delay(KeepWords).ContinueWith(_ => Forget(path), TaskScheduler.Default); // came late, or is held
+        return said;
+    }
+
+    private static bool Forget(string path)
+    {
+        try { return Files.Delete(path, TimeSpan.Zero); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private (int Status, long Seconds)? Exit(string id)
@@ -248,7 +253,7 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
                 if (name.EndsWith(".started", StringComparison.Ordinal) && (claimed ??= entries.Where(x => x.EndsWith(".claim", StringComparison.Ordinal))
                     .Select(x => Files.Read(x, TimeSpan.Zero) is { } token ? Encoding.UTF8.GetString(token) : "").ToHashSet(StringComparer.Ordinal)).Contains(id)) continue;
                 if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-                    now - File.GetLastWriteTimeUtc(path) > Keep) Files.Delete(path, TimeSpan.Zero);
+                    now - File.GetLastWriteTimeUtc(path) > (name.EndsWith(".words", StringComparison.Ordinal) ? KeepWords : Keep)) Files.Delete(path, TimeSpan.Zero);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
