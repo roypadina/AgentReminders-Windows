@@ -23,6 +23,8 @@ public sealed class PopupTests
             ActionButton? menu = null;
             var panel = Bind(store, openMenu: (item, button, _) => (target, menu) = (item, button));
             Assert.False(panel.View.Expanded);
+            Assert.Contains("Reminder due", Words(panel));
+            Assert.Contains("Resume", Words(Button(panel, "Resume Session")));
             Assert.DoesNotContain(Buttons(panel), b => Name(b) == "Snooze");
 
             store.Panels.Hold(true, false, false);
@@ -54,6 +56,77 @@ public sealed class PopupTests
             store.Panels.Hold(false, false, false);
             Draw(panel, store);
             Assert.True(panel.View.Expanded);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SnoozeMenuHasPresetsASeparatorAndCustom(bool enabled)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            var menu = AgentReminders.App.PopupStyles.Menu(Menus.Snooze(enabled, custom: true), _ => { });
+            var titles = Remind.Snooze.Select(option => option.Title()).ToArray();
+            Assert.Equal(titles.Length + 2, menu.Items.Count);
+            for (var i = 0; i < titles.Length; i++)
+            {
+                var preset = Assert.IsType<System.Windows.Controls.MenuItem>(menu.Items[i]);
+                Assert.Equal(titles[i], AutomationProperties.GetName(preset));
+                Assert.Equal(enabled, preset.IsEnabled);
+            }
+            Assert.IsType<Separator>(menu.Items[titles.Length]);
+            var custom = Assert.IsType<System.Windows.Controls.MenuItem>(menu.Items[menu.Items.Count - 1]);
+            Assert.Equal("Custom…", AutomationProperties.GetName(custom));
+            Assert.Equal(enabled, custom.IsEnabled);
+        });
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(340)]
+    public async Task GroupKeepsItsControlsWhileTheRowsScroll(double width)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(async () =>
+        {
+            using var store = Fixtures.GroupStore(new Clock());
+            store.SetPreference("groupRows", GroupRows.Always.Raw());
+            var panel = Bind(store, width: width);
+            using var source = new HwndSource(new HwndSourceParameters("offscreen popup group")
+            {
+                Width = (int)width, Height = 580, PositionX = -32000, PositionY = -32000,
+                WindowStyle = unchecked((int)0x80000000),
+            }) { RootVisual = panel };
+            Draw(panel, store, width: width, height: 580);
+            var scroll = Assert.Single(LiveFocus.Descendants(panel).OfType<ScrollViewer>());
+            Assert.True(scroll.ScrollableHeight > 0);
+            var dismiss = Button(panel, "Dismiss All");
+            var footer = Button(panel, "Open Agent Reminders");
+            Assert.False(scroll.IsAncestorOf(dismiss));
+            Assert.False(scroll.IsAncestorOf(footer));
+            Assert.True(footer.ActualWidth < width - 45);
+            var first = panel.View.Rows[0];
+            var row = LiveFocus.Descendants(panel).OfType<Border>().Single(b => Equals(b.Tag, first.Item.ID));
+            double Y(FrameworkElement element) => element.TranslatePoint(new Point(), panel).Y;
+            var close = Button(row, "Dismiss Reminder");
+            var arrow = Button(row, "Hide details");
+            Assert.Equal(Y(close), Y(arrow), precision: 1);
+            var snooze = Button(row, "Snooze");
+            var done = Button(row, "Done");
+            Assert.InRange(Math.Abs(Y(snooze) - Y(done)), 0, 2);
+            var details = Button(row, "Details");
+            Assert.True(Y(details) > Y(done) + 10);
+            Assert.Equal(Y(details), Y(Button(row, Store.CopyForAgentTitle)), precision: 1);
+            var initialDismiss = Y(dismiss);
+            var initialFooter = Y(footer);
+            scroll.ScrollToEnd();
+            panel.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Assert.True(scroll.VerticalOffset > 0);
+            Assert.Equal(initialDismiss, Y(dismiss));
+            Assert.Equal(initialFooter, Y(footer));
         });
     }
 
@@ -234,11 +307,11 @@ public sealed class PopupTests
         return panel;
     }
 
-    private static void Draw(AlertPanel panel, Store store, bool held = false, double width = 420)
+    private static void Draw(AlertPanel panel, Store store, bool held = false, double width = 420, double height = 540)
     {
-        panel.Fit(new Size(width, 540));
+        panel.Fit(new Size(width, height));
         panel.Show(store.Panels.View, held);
-        panel.Measure(new Size(width, 540));
+        panel.Measure(new Size(width, height));
         panel.Arrange(new Rect(new Point(), panel.DesiredSize));
         panel.UpdateLayout();
     }

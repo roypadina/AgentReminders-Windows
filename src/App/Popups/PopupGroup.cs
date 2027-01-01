@@ -12,20 +12,31 @@ internal sealed class PopupGroup : Decorator
     private const int MaxRows = 5;
     private readonly Action<AlertItem, ActionButton> press;
     private readonly Action<Guid> toggle;
-    private readonly Func<AlertItem, CardContent, FrameworkElement> actions;
+    private readonly Func<AlertItem, CardContent, FrameworkElement?> actions;
     private readonly Border header = new(), more = new(), footer = new();
     private readonly PDStack rows = PD.V(6);
     private readonly List<Slot> slots = [];
     private CardContent? headerContent;
+    private bool rowHasMainAction;
     private int overflow = -1;
 
     private sealed record Slot(PopupRow Row, Border Container);
 
     internal PopupGroup(Action<AlertItem, ActionButton> press, Action<Guid> toggle,
-        Func<AlertItem, CardContent, FrameworkElement> actions)
+        Func<AlertItem, CardContent, FrameworkElement?> actions)
     {
         (this.press, this.toggle, this.actions) = (press, toggle, actions);
-        var surface = PopupStyles.Surface(PD.V(8, header, rows, more, footer), PDRadius.Window);
+        var scroll = new ScrollViewer
+        {
+            Content = rows, Focusable = false, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        // The count may wrap at narrow widths. Reserve both lines so changing it
+        // cannot move a row while the pointer is still over the block.
+        header.Height = 43;
+        var bottom = PD.Fill(more, right: footer).Margin(0, 8);
+        var surface = PopupStyles.Surface(PD.Fill(scroll, top: header, bottom: bottom),
+            PDRadius.Group + PDRadius.Window).Color(Border.BackgroundProperty, PDColor.Hero);
         surface.Padding = new Thickness(11);
         Child = surface;
     }
@@ -33,13 +44,22 @@ internal sealed class PopupGroup : Decorator
     internal void Show(AlertItem item, CardContent card, IReadOnlyList<PopupRow> all, bool held)
     {
         Tag = item.ID;
-        if (card != headerContent)
+        var rowMain = all.Any(row => row.Content.Primary?.Short is not null);
+        if (card != headerContent || rowMain != rowHasMainAction)
         {
-            headerContent = card;
-            header.Child = PD.V(3, PD.Fill(PopupStyles.Source(),
-                right: card.Close is { } close ? PopupStyles.Button(item, close, press) : null),
-                PopupStyles.State(card));
-            footer.Child = card.Primary is { } open ? PopupStyles.Button(item, open, press) : null;
+            (headerContent, rowHasMainAction) = (card, rowMain);
+            var count = PD.Fill(PopupStyles.Title(card.State, 2),
+                left: PD.Icon(AppLook.Glyph(card.Symbol), 12, PDColor.RoleInk(PopupStyles.Role(card.Tone))).Margin(0, 0, 5));
+            header.Child = PD.Fill(count,
+                left: PD.H(6, PopupStyles.Source(), PopupStyles.Dot()).Margin(0, 0, 7),
+                right: card.Close is { } close ? PopupStyles.Button(close, () => press(item, close)).Margin(6) : null);
+            header.Margin = new Thickness(0, 0, 0, 8);
+            if (card.Primary is { } open)
+            {
+                var button = PopupStyles.Button(open with { Prominent = open.Prominent && !rowMain }, () => press(item, open));
+                footer.Child = button;
+            }
+            else footer.Child = null;
             footer.Visibility = card.Primary is null ? Visibility.Collapsed : Visibility.Visible;
         }
 
@@ -84,22 +104,22 @@ internal sealed class PopupGroup : Decorator
     private Border MakeRow(PopupRow row)
     {
         var (item, card, _, open) = row;
-        var title = PopupStyles.Title(card.Title, open ? 0 : 2);
-        var heading = PD.V(3, title, open ? null : PopupStyles.Line(card.Place ?? card.Quote, 2));
-        var glyph = AppLook.Glyph(card.Symbol);
-        var show = new PDButton("", () => toggle(item.ID), card.Title, PDButtonKind.Plain)
-        {
-            Content = PD.Fill(heading,
-                left: new PDSign(PopupStyles.Role(card.Tone), glyph, 22).Margin(0, 0, 8),
-                right: PD.Icon(open ? PDGlyph.Up : PDGlyph.Down, 10, PDColor.SecondaryInk).Margin(6)),
-            Padding = new Thickness(0), Height = double.NaN, MinHeight = 30,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, Focusable = false, Cursor = Cursors.Hand,
-        }.Named(card.Title, open ? "Hide details" : "Show details");
+        var direction = open ? "Hide details" : "Show details";
+        var chevron = PopupStyles.Icon(open ? PDGlyph.Up : PDGlyph.Down, direction, () => toggle(item.ID));
         var close = PopupStyles.Close(item, card.Close, press);
-        if (close is not null) close.VerticalAlignment = VerticalAlignment.Top;
-        var details = open ? PD.V(6, PopupStyles.State(card), PopupStyles.Details(card with { Title = "" }), actions(item, card)) : null;
-        var surface = PopupStyles.Surface(PD.V(4, PD.Fill(show, right: close), details), PDRadius.Card);
-        surface.Padding = new Thickness(8, 5, 5, open ? 8 : 5);
+        var top = PD.Fill(PopupStyles.State(card), right: PD.H(0, chevron, close));
+        var title = string.IsNullOrEmpty(card.Title) ? null :
+            new PDButton("", () => toggle(item.ID), card.Title, PDButtonKind.Plain)
+            {
+                Content = PopupStyles.Title(card.Title, open ? 0 : 2), Padding = new Thickness(0), Height = double.NaN,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, Focusable = false, Cursor = Cursors.Hand,
+            }.Named(card.Title, direction);
+        var sign = new Border { Child = PopupStyles.Sign(card, 28), VerticalAlignment = VerticalAlignment.Top }.Margin(0, 4, 10);
+        var header = PD.Fill(PD.V(1, top, title,
+            open ? PopupStyles.Details(card with { Title = "" }) : null), left: sign);
+
+        var surface = PopupStyles.Surface(PD.V(6, header, open ? actions(item, card) : null), PDRadius.Card);
+        surface.Padding = new Thickness(8, 5, 5, 8);
         return surface;
     }
 }

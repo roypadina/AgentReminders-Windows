@@ -1,5 +1,8 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
 using AgentReminders.App;
+using PadinaDesign;
 
 namespace AgentReminders.Tests;
 
@@ -16,10 +19,7 @@ public sealed class PopupPictures
         {
             using var store = Fixtures.SampleStore(new Clock());
             Save("alert-resume", Single(store, "1a2b3c4d"));
-            var open = Single(store, "1a2b3c4d", open: true);
-            Save("alert-resume-open", open);
-            var snooze = open.Content!.Buttons.Single(b => b.Kind == ActionKind.SnoozeOptions).Menu!;
-            WpfHost.Save("alert-snooze-options", () => AgentReminders.App.PopupStyles.Menu(snooze, _ => { }), 220, height: 0);
+            Save("alert-resume-open", Single(store, "1a2b3c4d", open: true));
             Save("single-capsule-open", Single(store, "1a2b3c4d", open: true), pinned: true);
             Save("alert-new", Single(store, "2b3c4d5e"));
             Save("alert-remind", Single(store, "3c4d5e6f"));
@@ -28,7 +28,8 @@ public sealed class PopupPictures
             var failed = "4d5e6f70";
             store.SetFixtureFailure(failed, store.Failures[failed] with { Output = "sample-output.log" });
             Save("alert-error", Single(store, failed));
-            using var auto = Fixtures.AutomationStore(new Clock());
+            using var folder = new TestFolder();
+            using var auto = Fixtures.AutomationStore(new Clock(), file: folder["reminders.json"]);
             Save("failed-run", Single(auto, "c0de0002"));
             Save("ran-capsule", Single(auto, "c0de0005", kind: NoticeKind.Ran));
             Save("ran-capsule-open", Single(auto, "c0de0005", open: true, kind: NoticeKind.Ran));
@@ -61,7 +62,7 @@ public sealed class PopupPictures
             Save("block-overflow", overflow.Panels.View);
             overflow.SetPreference("groupRows", GroupRows.Always.Raw());
             overflow.Panels.Sync();
-            Save("popup-block-rows", overflow.Panels.View, width: 340, maxHeight: 440);
+            Save("popup-block-rows", overflow.Panels.View, width: 340, maxHeight: 580);
             overflow.Change(null, list => list[0] = list[0] with { Title = HebrewTitle });
             overflow.SetPreference("groupRows", null);
             overflow.Panels.Sync();
@@ -100,12 +101,20 @@ public sealed class PopupPictures
         return new(item, look, look == PopupStyle.Hairline || open || forced, NotificationContent.Card(store, item, look), []);
     }
 
-    private static void Save(string name, PopupView view, bool pinned = false, double width = 420, double maxHeight = 580) =>
+    private static void Save(string name, PopupView view, bool pinned = false, double width = 420, double maxHeight = 580)
+    {
+        const double margin = 12;
         WpfHost.Save(name, () =>
         {
             var panel = new AlertPanel((_, _) => { }, _ => { }, _ => { }, (_, _, _) => { });
             panel.Fit(new Size(width, maxHeight));
             panel.Show(view, keptOpen: pinned);
-            return panel;
-        }, width, height: 0);
+            var tone = PDLook.Dark ? (byte)46 : (byte)227;
+            return new Border
+            {
+                Padding = new Thickness(margin), Child = panel,
+                Background = new SolidColorBrush(Color.FromRgb(tone, tone, tone)),
+            };
+        }, width + 2 * margin, height: 0);
+    }
 }

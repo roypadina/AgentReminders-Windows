@@ -20,6 +20,21 @@ internal static class PopupStyles
         PDLook.AppIcon is { } icon ? new Image { Source = icon, Width = 15, Height = 15 }.Smooth() : null,
         PD.Text(AppLook.Name, PDFont.SmallStrong, PDColor.SecondaryInk));
 
+    internal static FrameworkElement SourceLine(PDPill? state)
+    {
+        if (state is null) return Source();
+        // Keep the state readable in narrow cards. Docking it first gives the app name
+        // the remaining room, and left-aligning the panel keeps them adjacent at full width.
+        var line = PD.Fill(Source(), right: PD.H(6, Dot(), state).Margin(6));
+        line.HorizontalAlignment = HorizontalAlignment.Left;
+        return line;
+    }
+
+    internal static PDSign Sign(CardContent card, double size) =>
+        new(Role(card.Tone), AppLook.Glyph(card.KindSymbol ?? card.Symbol), size);
+
+    internal static TextBlock Dot() => PD.Text("·", PDFont.SmallStrong, PDColor.SecondaryInk);
+
     internal static PDPill State(CardContent card) =>
         new(card.State, AppLook.Glyph(card.Symbol), Role(card.Tone), filled: true)
         {
@@ -50,21 +65,26 @@ internal static class PopupStyles
     internal static PDButton? Close(AlertItem item, ActionButton? button, Action<AlertItem, ActionButton> press)
     {
         if (button is null) return null;
-        var close = Icon(PDGlyph.Close, button.Label, () => press(item, button), button.Tip);
+        var close = Icon(AppLook.Glyph(button.Symbol ?? "xmark"), button.Label, () => press(item, button), button.Tip);
         close.IsEnabled = button.Enabled;
         return close;
     }
 
-    internal static PDButton Button(AlertItem item, ActionButton button, Action<AlertItem, ActionButton> press)
+    internal static PDButton Button(ActionButton button, Action run, bool useShort = false, bool plain = false, bool compact = false)
     {
         var glyph = button.Symbol is { } symbol ? AppLook.Glyph(symbol) : null;
-        var result = button.Display == ButtonDisplay.Icon && glyph is not null
-            ? Icon(glyph, button.Label, () => press(item, button), button.Tip)
-            : new PDButton(button.Label, () => press(item, button), button.Tip ?? button.Label,
-                button.Prominent ? PDButtonKind.Filled : PDButtonKind.Quiet, small: true,
-                glyph: button.Display == ButtonDisplay.TitleAndIcon ? glyph : null);
-        result.Focusable = false;
-        result.IsEnabled = button.Enabled && !button.Busy;
+        var iconOnly = glyph is not null && (compact || button.Display == ButtonDisplay.Icon);
+        var text = iconOnly ? "" : (useShort ? button.Short : null) ?? button.Label;
+        var kind = button.Prominent ? PDButtonKind.Filled : plain && button.Menu is null ? PDButtonKind.Plain : PDButtonKind.Quiet;
+        var result = new PDButton(text, run, button.Tip ?? button.Label, kind, small: true,
+            glyph: iconOnly || button.Display == ButtonDisplay.TitleAndIcon ? glyph : null, menu: button.Menu is not null)
+        {
+            Focusable = false,
+            IsEnabled = button.Enabled && !button.Busy,
+            Height = useShort ? 22 : 26,
+        }.Named(button.Label, button.Tip ?? button.Label);
+        if (iconOnly) result.Padding = new Thickness(8, 0, 8, 1);
+        else if (useShort) result.Padding = new Thickness(9, 0, 9, 1);
         return result;
     }
 
