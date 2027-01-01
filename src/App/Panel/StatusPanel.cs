@@ -66,7 +66,7 @@ internal sealed class StatusPanel : DockPanel
                 current.Empty is null ? NewButton("New Reminder", !store.ChangesOff) : null).Margin(12, 7, 12, 7) : null;
 
         if (before is null || before.Due != current.Due || before.Upcoming != current.Upcoming ||
-            before.MoreUpcoming != current.MoreUpcoming || before.Empty != current.Empty)
+            before.UpcomingCount != current.UpcomingCount || before.Empty != current.Empty)
         {
             var focus = LiveFocus.Capture(rows);
             filling = true;
@@ -78,7 +78,7 @@ internal sealed class StatusPanel : DockPanel
             body.AddRange(current.Due.Select(BuildDue));
             if (current.Upcoming.Count > 0)
             {
-                body.Add(new PDHeading("Upcoming"));
+                body.Add(new PDHeading($"Upcoming {current.UpcomingCount}"));
                 body.AddRange(current.Upcoming.Select(BuildUpcoming));
             }
             if (current.MoreUpcoming > 0)
@@ -105,15 +105,29 @@ internal sealed class StatusPanel : DockPanel
     private PDRow BuildDue(PanelRow content)
     {
         var row = content.Row;
-        var actions = new List<UIElement>();
         var primary = Button(content.Action, row.ID);
-        if (content.Step is { } step) actions.Add(new PDStepBox(step, primary));
-        else actions.Add(primary);
-        if (content.Done is { } done) actions.Add(Button(done, row.ID));
-        return dueControls[row.ID] = new(Sign(row.Tone, row.Symbol), row.Title, row.Strong, row.Kind, row.Age,
-            line: Line(row), status: Pills(row), actions: actions, titleLines: 2,
-            trailing: PDButton.OnlyIcon(AppLook.Glyph("macwindow"), "Show Details", () =>
-                invoke(new("Show Details", ActionKind.Details, ReminderID: row.ID))).Tip("Show it in the window"))
+        var done = content.Done is { } secondary ? Button(secondary, row.ID) : null;
+        var details = new ActionButton("Show Details", ActionKind.Details, Tip: "Show it in the window", Symbol: "macwindow");
+        FrameworkElement steps;
+        if (content.Step is { } step)
+        {
+            var words = Runs(PDFont.Body, ("First: ", PDColor.SecondaryInk, false), (step, PDColor.Ink, true));
+            words.TextWrapping = TextWrapping.Wrap;
+            var box = Box(V(6, words, new PDFlow(6, primary, Button(details, row.ID), done)), PDColor.Soft, PDRadius.Quote, 10, 8);
+            steps = V(6, new PDFlow(6, [.. DuePills(content)]), box);
+        }
+        else
+        {
+            var show = PDButton.OnlyIcon(AppLook.Glyph("macwindow"), details.Label, () =>
+                invoke(new(details.Label, details.Kind, ReminderID: row.ID)), size: 13)
+                .Named(details.Label, details.Tip!).Tip(details.Tip!);
+            show.Width = 22;
+            show.Height = 26;
+            show.VerticalAlignment = VerticalAlignment.Bottom;
+            steps = Fill(new PDFlow(5, [.. DuePills(content), primary, done]), right: show);
+        }
+        return dueControls[row.ID] = new PDRow(Sign(row.Tone, row.Symbol), row.Title, row.Strong, when: row.Age,
+            line: V(4, Line(row), steps).Margin(0, 1), titleLines: 2)
         {
             Key = row.ID,
             Menu = () => content.Menu.Select(entry => StatusItem.Render(entry, invoke)),
@@ -129,28 +143,36 @@ internal sealed class StatusPanel : DockPanel
                 }
                 else if (model.ExpandedID == row.ID) model.Hide();
             },
-        };
+        }.Named(SpokenName(row));
     }
 
-    private PDRow BuildUpcoming(ReminderRow row) => new(Sign(row.Tone, row.Symbol), row.Title, false, row.Kind, row.Age,
-        line: Line(row), status: Pills(row), titleLines: 2)
+    private PDRow BuildUpcoming(ReminderRow row) => new PDRow(Sign(row.Tone, row.Symbol), row.Title, false, when: row.Age,
+        line: Line(row), titleLines: 2)
     {
         Key = row.ID,
         Toggle = () => invoke(new("Show Details", ActionKind.Details, ReminderID: row.ID)),
         Launch = () => invoke(new("Show Details", ActionKind.Details, ReminderID: row.ID)),
-    };
+    }.Named(SpokenName(row));
 
-    private static FrameworkElement Line(ReminderRow row) => V(2,
-        row.Place is { Length: > 0 } place ? Said(place, PDFont.Meta, PDColor.SecondaryInk, lines: 2) : null,
-        row.Owner is { Length: > 0 } owner ? Said(owner, PDFont.Body, PDColor.SecondaryInk, lines: 3) : null);
+    private static string SpokenName(ReminderRow row) =>
+        string.Join(", ", new[] { row.Title, row.Kind, row.Age }.Concat(row.Pills.Select(pill => pill.Label))
+            .Where(text => text.Length > 0));
 
-    private static IEnumerable<UIElement> Pills(ReminderRow row) =>
-        row.Pills.Select(pill => new PDPill(pill.Short ?? pill.Label, "", Role(pill.Tone)).Tip(pill.Label));
+    private static FrameworkElement? Line(ReminderRow row) => Look.Line(row.Place, row.Owner) is { Length: > 0 } line
+        ? Said(line, PDFont.Meta, PDColor.SecondaryInk, lines: 1).Tip(line) : null;
+
+    private static IEnumerable<UIElement> DuePills(PanelRow content) => content.Row.Pills.Select(pill =>
+        new PDPill(pill.Label, AppLook.Glyph(content.StatusSymbol), Role(pill.Tone), filled: true).Tip(pill.Label));
 
     private PDButton Button(ActionButton button, string id) =>
         new(button.Label, () => invoke(new(button.Label, button.Kind, button.Enabled, ReminderID: id)),
-            button.Tip ?? button.Label, button.Prominent ? PDButtonKind.Filled : PDButtonKind.Quiet,
-            small: true, glyph: button.Symbol is { } glyph ? AppLook.Glyph(glyph) : null) { IsEnabled = button.Enabled && !button.Busy };
+            button.Tip ?? button.Label, button.Prominent ? PDButtonKind.Filled
+                : button.Kind == ActionKind.Run ? PDButtonKind.Tinted : PDButtonKind.Quiet,
+            small: true, glyph: button.Symbol is { } glyph ? AppLook.Glyph(glyph) : null)
+        {
+            IsEnabled = button.Enabled && !button.Busy,
+            Padding = new Thickness(8, 0, 8, 1),
+        };
 
     internal static PDSign Sign(Tone tone, string symbol) => new(Role(tone), new PDIcon(AppLook.Glyph(symbol)));
     internal static PDRole Role(Tone tone) => tone switch

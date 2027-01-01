@@ -54,7 +54,8 @@ public sealed class AppShellTests
             varied.CopyForAgent("1a2b3c4d");
             using var readonlyFile = new Store(new ReminderStore(home.Write("{ invalid", "reminders.json"), repair: false), Store.Mode.Fixture, false);
             Save("status-panel", sample, null);
-            Save("status-panel-open", sample, "4d5e6f70");
+            Save("status-panel-open", sample, sample.Due.First().Id);
+            Save("status-panel-open-middle", sample, "4d5e6f70");
             Save("status-panel-empty", empty, null, 390);
             Save("status-panel-copied", varied, "019abcd0");
             Save("status-panel-file-problem", readonlyFile, null, 390);
@@ -74,7 +75,20 @@ public sealed class AppShellTests
         });
 
         static void Save(string name, Store store, string? expanded, double height = StatusPanel.PanelHeight) =>
-            WpfHost.Save(name, () => new StatusPanel(store, _ => { }, () => [], expanded), StatusPanel.PanelWidth, height);
+            WpfHost.Save(name, () =>
+            {
+                var panel = new StatusPanel(store, _ => { }, () => [], expanded);
+                if (expanded is not null)
+                {
+                    var size = new Size(StatusPanel.PanelWidth, height);
+                    panel.Measure(size);
+                    panel.Arrange(new Rect(size));
+                    var open = Assert.Single(LiveFocus.Descendants(panel).OfType<PDRow>(), row => row.IsOpen);
+                    Assert.Equal(expanded, open.Key);
+                    Assert.Single(LiveFocus.Descendants(open).OfType<PDDetails>());
+                }
+                return panel;
+            }, StatusPanel.PanelWidth, height);
     }
 
     [Fact]
@@ -96,6 +110,37 @@ public sealed class AppShellTests
             WpfHost.Save("agent-guide-empty", () => AgentGuideWindow.Content(""), 550, 400);
             foreach (var page in GuidePages.Tour)
                 WpfHost.Save("guide-" + page.Id, () => GuidePage(page), 560, 540);
+        });
+    }
+
+    [Fact]
+    public async Task TourIllustrationsUseTheAppViews()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            var panel = Art("tray");
+            Assert.Single(panel.OfType<StatusPanel>());
+            var capsule = Assert.Single(Art("resume").OfType<AlertPanel>());
+            Assert.Equal(PopupStyle.Capsule, capsule.View.Style);
+            Assert.True(capsule.View.Expanded);
+            var styles = Art("popup-styles");
+            Assert.Single(styles.OfType<PopupGroup>());
+            var group = Assert.Single(styles.OfType<AlertPanel>(), popup => popup.View.Item?.Kind == NoticeKind.Block);
+            Assert.Equal(2, group.View.Rows.Count);
+            Assert.Single(Art("add-your-own").OfType<ReminderEditor>());
+            var settings = Assert.Single(Art("teach-agents").OfType<PDSettings>());
+            Assert.Equal("Agents", settings.Open);
+            Assert.Single(LiveFocus.Descendants(settings).OfType<PDPane>());
+
+            static DependencyObject[] Art(string page)
+            {
+                var art = GuidePages.Tour.Single(candidate => candidate.Id == page).Art();
+                var size = new Size(512, 250);
+                art.Measure(size);
+                art.Arrange(new Rect(size));
+                return LiveFocus.Descendants(art).ToArray();
+            }
         });
     }
 

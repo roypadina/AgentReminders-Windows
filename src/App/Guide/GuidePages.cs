@@ -46,7 +46,7 @@ internal static class GuidePages
         {
             Id = "teach-agents", Introduced = "0.7.0", Title = "Teach your agents",
             Text = "Settings › Agents installs a Claude Code skill and a Codex note so they know the agent-reminders command. Nothing runs by itself unless you allow it.",
-            Picture = "Settings › Agents, with the command on PATH, the Claude Code skill installed and the Codex note ready to install.", Art = GuidePictures.Agents,
+            Picture = "Settings › Agents, with the command on PATH, and options to install the Claude Code skill and Codex note.", Art = GuidePictures.Agents,
         },
         new()
         {

@@ -23,6 +23,8 @@ internal static class AppLook
         "clock.badge.exclamationmark" or "hourglass" => PDGlyph.Clock,
         "moon.zzz" => "\uE708",
         "exclamationmark.circle" => PDGlyph.Important,
+        "questionmark.circle" => "\uE897",
+        "arrow.clockwise" => PDGlyph.Refresh,
         "exclamationmark.triangle" or "exclamationmark.triangle.fill" or "bolt.trianglebadge.exclamationmark" => PDGlyph.Warning,
         "bolt.circle" or "bolt.fill" or "bolt.slash" => "\uE945",
         "checkmark" or "checkmark.circle" or "checkmark.circle.fill" => PDGlyph.Check,

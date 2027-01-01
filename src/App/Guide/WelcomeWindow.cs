@@ -9,7 +9,7 @@ namespace AgentReminders.App;
 
 internal static class WelcomeWindow
 {
-    internal const double Width = 480, Height = 680;
+    internal const double Width = 480, Height = 780;
 
     internal static PDWindow Create(Func<bool> starts, Action<bool> startup, UsageData usage, Action support, Action agents)
     {
@@ -45,16 +45,17 @@ internal static class WelcomeWindow
                 new PDButton("Support on Ko-fi ☕", support, "Open Ko-fi in the browser")))).Margin(24, 24, 24, 16);
         var buttons = V(12, UsageSettings.WelcomeGroup(usage, "Settings › General › Usage Data"),
             Fill(new Border(), left: new PDButton("Set Up Agents…", agents, "Teach Claude Code and Codex the agent-reminders command"),
-                right: new PDButton("Done", done, "Close (Enter)", PDButtonKind.Filled).Default())).Margin(24, 0, 24, 24);
+                right: new PDButton("Done", done, "Close (Enter)", PDButtonKind.Filled).Default())).Margin(24, 12, 24, 24);
+        var footer = new Border { Child = V(0, Hairline(), buttons) }.Color(Border.BackgroundProperty, PDColor.Window);
         // The consent switch is alongside the actions regardless of desktop height.
-        var body = new PDScroll(intro);
-        foreach (var (part, order) in new (FrameworkElement, int)[] { (body, 0), (buttons, 1) })
+        var body = new PDScroll(intro) { ClipToBounds = true };
+        foreach (var (part, order) in new (FrameworkElement, int)[] { (body, 0), (footer, 1) })
         {
             KeyboardNavigation.SetTabNavigation(part, KeyboardNavigationMode.Local);
             KeyboardNavigation.SetTabIndex(part, order);
         }
-        DockPanel.SetDock(buttons, Dock.Bottom);
-        return new DockPanel { Children = { buttons, body } };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        return new DockPanel { Children = { footer, body } };
     }
 
     private static FrameworkElement Row(string symbol, string title, string detail) =>
