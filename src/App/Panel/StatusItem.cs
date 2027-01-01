@@ -11,14 +11,15 @@ internal sealed class StatusItem : IDisposable
     private readonly Store store;
     private readonly AppHost host;
     private readonly KitParts kit;
+    private readonly Popups popups;
     private readonly TrayPicture picture;
     private readonly PDTray tray;
     private readonly PDLater showAgain;
     private PDPanelWindow? panel;
 
-    internal StatusItem(Store store, AppHost host, KitParts kit)
+    internal StatusItem(Store store, AppHost host, KitParts kit, Popups popups)
     {
-        (this.store, this.host, this.kit) = (store, host, kit);
+        (this.store, this.host, this.kit, this.popups) = (store, host, kit, popups);
         var look = TrayLook.For(store);
         picture = new(look);
         tray = new(picture.Icon, Toggle, () =>
@@ -77,7 +78,9 @@ internal sealed class StatusItem : IDisposable
                 updateStatus is UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Installing,
             FeedbackVisible: feedback, SupportVisible: support));
 
+        var shown = store.Due.ToDictionary(r => r.Id, StringComparer.Ordinal);
         var rendered = new List<PDMenuEntry?>();
+        if (popups.TrayMenu() is { } popup) rendered.AddRange([popup, null]);
         foreach (var entry in entries)
         {
             if (entry.Alternate && !shift || shift && entry.Kind == ActionKind.Guide) continue;
@@ -92,7 +95,14 @@ internal sealed class StatusItem : IDisposable
                     Render(choice, _ => cards[i + 1].Run?.Invoke())).ToArray()));
                 continue;
             }
-            rendered.Add(Render(entry, Invoke));
+            rendered.Add(Render(entry, choice =>
+            {
+                if (choice.ReminderID is { } id)
+                {
+                    if (shown.TryGetValue(id, out var reminder)) _ = store.Panels.InvokeTray(reminder, choice);
+                }
+                else Invoke(choice);
+            }));
         }
         return rendered;
     }
@@ -105,24 +115,6 @@ internal sealed class StatusItem : IDisposable
     private void Invoke(MenuEntry entry)
     {
         if (!entry.Enabled) return;
-        if (entry.ReminderID is { } id)
-        {
-            if (store.Reminder(id) is null) return;
-            switch (entry.Kind)
-            {
-                case ActionKind.Run: case ActionKind.StartNewSession:
-                    _ = store.Run(id, entry.Kind == ActionKind.StartNewSession);
-                    break;
-                case ActionKind.Done: store.Close([id], ReminderStatus.Done, offerUndo: true); break;
-                case ActionKind.Dismiss: store.Close([id], ReminderStatus.Dismissed, offerUndo: true); break;
-                case ActionKind.Snooze: store.Snooze([id], entry.Option ?? store.DefaultSnooze); break;
-                case ActionKind.CopyForAgent: store.CopyForAgent(id); break;
-                case ActionKind.Details: store.Reveal(id); break;
-                case ActionKind.Edit: store.Edit(id); break;
-            }
-            return;
-        }
-
         switch (entry.Kind)
         {
             case ActionKind.New: store.Edit(); break;

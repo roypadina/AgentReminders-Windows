@@ -20,6 +20,7 @@ internal sealed class StatusPanel : DockPanel
     private readonly Border footer = new();
     private readonly Dictionary<string, PDRow> dueControls = new(StringComparer.Ordinal);
     private PanelContent? previous;
+    private ValueList<Reminder> snapshots = [];
     private bool filling;
 
     internal StatusPanel(Store store, Action<MenuEntry> invoke, Func<IEnumerable<PDMenuEntry?>> menu, string? expanded = null)
@@ -52,7 +53,9 @@ internal sealed class StatusPanel : DockPanel
     private void Refresh()
     {
         var current = model.Content(store);
-        if (previous == current) return;
+        var shown = current.Due.Select(r => store.Reminder(r.Row.ID)).Concat(current.Upcoming.Select(r => store.Reminder(r.ID)))
+            .OfType<Reminder>().ToValueList();
+        if (previous == current && shown == snapshots) return;
         var before = previous;
         previous = current;
 
@@ -63,8 +66,10 @@ internal sealed class StatusPanel : DockPanel
             list.Bar = current.FileProblem is { } warning ? new PDBanner(warning).Margin(12, 7, 12, 7) : null;
 
         if (before is null || before.Due != current.Due || before.Upcoming != current.Upcoming ||
-            before.UpcomingCount != current.UpcomingCount || before.Empty != current.Empty)
+            before.UpcomingCount != current.UpcomingCount || before.Empty != current.Empty || shown != snapshots)
         {
+            snapshots = shown;
+            var byId = shown.ToDictionary(r => r.Id, StringComparer.Ordinal);
             var focus = LiveFocus.Capture(rows);
             filling = true;
             dueControls.Clear();
@@ -72,11 +77,11 @@ internal sealed class StatusPanel : DockPanel
             if (current.Empty is { } empty)
                 body.Add(new PDEmpty(empty.Title, empty.Text ?? "", PDGlyph.Bell, PDRole.News,
                     empty.Buttons?.FirstOrDefault() is { } add ? NewButton(add.Label, add.Enabled) : null));
-            body.AddRange(current.Due.Select(BuildDue));
+            body.AddRange(current.Due.Select(row => BuildDue(row, byId[row.Row.ID])));
             if (current.Upcoming.Count > 0)
             {
                 body.Add(new PDHeading($"Upcoming {current.UpcomingCount}"));
-                body.AddRange(current.Upcoming.Select(BuildUpcoming));
+                body.AddRange(current.Upcoming.Select(row => BuildUpcoming(row, byId[row.ID])));
             }
             if (current.MoreUpcoming > 0)
                 body.Add(Text($"{current.MoreUpcoming} more upcoming", PDFont.Meta, PDColor.SecondaryInk));
@@ -133,13 +138,13 @@ internal sealed class StatusPanel : DockPanel
     private PDButton NewButton(string label, bool enabled) =>
         new(label, () => invoke(new(label, ActionKind.New)), "New Reminder (Ctrl+N)", small: true, glyph: PDGlyph.Add) { IsEnabled = enabled };
 
-    private PDRow BuildDue(PanelRow content)
+    private PDRow BuildDue(PanelRow content, Reminder shown)
     {
         var row = content.Row;
-        var primary = Button(content.Action, row.ID);
-        var done = content.Done is { } secondary ? Button(secondary, row.ID) : null;
+        var primary = Button(content.Action, shown);
+        var done = content.Done is { } secondary ? Button(secondary, shown) : null;
         var details = new ActionButton("Show Details", ActionKind.Details, Tip: "Show it in the window", Symbol: "macwindow");
-        void ShowDetails() => invoke(new(details.Label, details.Kind, ReminderID: row.ID));
+        void ShowDetails() => _ = store.Panels.InvokeTray(shown, new(details.Label, details.Kind));
 
         var pills = new PDFlow(6, [.. DuePills(content)]);
         FrameworkElement steps;
@@ -147,7 +152,7 @@ internal sealed class StatusPanel : DockPanel
         {
             var words = Runs(PDFont.Body, ("First: ", PDColor.SecondaryInk, false), (step, PDColor.Ink, true));
             words.TextWrapping = TextWrapping.Wrap;
-            var box = Box(V(6, words, new PDFlow(6, primary, Button(details, row.ID), done)), PDColor.Soft, PDRadius.Quote, 10, 8);
+            var box = Box(V(6, words, new PDFlow(6, primary, Button(details, shown), done)), PDColor.Soft, PDRadius.Quote, 10, 8);
             steps = V(6, pills, box);
         }
         else
@@ -166,9 +171,9 @@ internal sealed class StatusPanel : DockPanel
         {
             Launch = ShowDetails,
             Key = row.ID,
-            Menu = () => content.Menu.Select(entry => StatusItem.Render(entry, invoke)),
+            Menu = () => content.Menu.Select(entry => StatusItem.Render(entry, choice => _ = store.Panels.InvokeTray(shown, choice))),
             Details = () => new PDDetails(facts: content.Facts.Select(fact => new PDFact(fact.Label, fact.Value)),
-                buttons: content.Details.Select(button => Button(button, row.ID))),
+                buttons: content.Details.Select(button => Button(button, shown))),
             Opened = open =>
             {
                 if (filling) return;
@@ -185,12 +190,12 @@ internal sealed class StatusPanel : DockPanel
         return dueControls[row.ID] = card;
     }
 
-    private PDRow BuildUpcoming(ReminderRow row) => new PDRow(Sign(row.Tone, row.Symbol), "",
+    private PDRow BuildUpcoming(ReminderRow row, Reminder shown) => new PDRow(Sign(row.Tone, row.Symbol), "",
         line: V(1, Title(row).Title, Line(row)))
     {
         Key = row.ID,
-        Toggle = () => invoke(new("Show Details", ActionKind.Details, ReminderID: row.ID)),
-        Launch = () => invoke(new("Show Details", ActionKind.Details, ReminderID: row.ID)),
+        Toggle = () => _ = store.Panels.InvokeTray(shown, new("Show Details", ActionKind.Details)),
+        Launch = () => _ = store.Panels.InvokeTray(shown, new("Show Details", ActionKind.Details)),
     }.Named(SpokenName(row));
 
     private static (FrameworkElement Title, TextBlock Age) Title(ReminderRow row, PDButton? show = null)
@@ -258,8 +263,11 @@ internal sealed class StatusPanel : DockPanel
     private static IEnumerable<UIElement> DuePills(PanelRow content) => content.Row.Pills.Select(pill =>
         new PDPill(pill.Label, AppLook.Glyph(content.StatusSymbol), Role(pill.Tone), filled: true).Tip(pill.Label));
 
-    private PDButton Button(ActionButton button, string id) =>
-        new(button.Label, () => invoke(new(button.Label, button.Kind, button.Enabled, ReminderID: id)),
+    private PDButton Button(ActionButton button, Reminder shown)
+    {
+        var entry = new MenuEntry(button.Label, button.Kind, button.Enabled,
+            Option: button.Kind == ActionKind.Snooze ? store.DefaultSnooze : null);
+        return new(button.Label, () => _ = store.Panels.InvokeTray(shown, entry),
             button.Tip ?? button.Label, button.Prominent ? PDButtonKind.Filled
                 : button.Kind == ActionKind.Run ? PDButtonKind.Tinted : PDButtonKind.Quiet,
             small: true, glyph: button.Symbol is { } glyph ? AppLook.Glyph(glyph) : null)
@@ -267,6 +275,7 @@ internal sealed class StatusPanel : DockPanel
             IsEnabled = button.Enabled && !button.Busy,
             Padding = new Thickness(8, 0, 8, 1),
         };
+    }
 
     internal static PDSign Sign(Tone tone, string symbol) => new(Role(tone), new PDIcon(AppLook.Glyph(symbol)));
     internal static PDRole Role(Tone tone) => tone switch

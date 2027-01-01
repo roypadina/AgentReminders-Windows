@@ -12,7 +12,7 @@ internal enum ButtonDisplay { Title, Icon, TitleAndIcon }
 
 internal sealed record ActionButton(string Label, ActionKind Kind, bool Enabled = true, bool Busy = false,
     string? Short = null, bool Prominent = false, string? Tip = null, ValueList<MenuEntry>? Menu = null,
-    string? Symbol = null, ButtonDisplay Display = ButtonDisplay.Title);
+    string? Symbol = null, ButtonDisplay Display = ButtonDisplay.Title, ValueList<AlertItem>? Members = null);
 internal sealed record Pill(string Label, Tone Tone, string? Short = null, string? Symbol = null);
 internal sealed record CardContent(string State, string Title, Tone Tone, string Symbol, string? Place = null,
     string? When = null, string? Subtitle = null, string? Quote = null, string? Headline = null,
@@ -23,6 +23,15 @@ internal sealed record CardContent(string State, string Title, Tone Tone, string
 
 internal static class NotificationContent
 {
+    // Compare both the saved and effective actions: a late rule can change what a click runs.
+    internal static bool Matches(Reminder shown, Reminder? current, ActionKind kind) =>
+        current is not null && shown.Id == current.Id && shown.DueAt == current.DueAt && shown.FireAt == current.FireAt &&
+        shown.Status == current.Status && (kind is not (ActionKind.Run or ActionKind.StartNewSession or ActionKind.Done or ActionKind.Dismiss)
+            || shown.Title == current.Title && ActionOf(shown) == ActionOf(current) && ActionOf(shown.Effective) == ActionOf(current.Effective));
+
+    private static (ReminderAction, string, string, string?, string?, AgentKind, string?, bool) ActionOf(Reminder r) =>
+        (r.Action, r.Prompt, r.Command, r.Cwd, r.SessionID, r.Agent, r.ConfigDir, r.CloseWhenDone);
+
     internal static CardContent Card(Store store, AlertItem item, PopupStyle style, bool row = false)
     {
         var hairline = !row && style == PopupStyle.Hairline;
@@ -50,7 +59,8 @@ internal static class NotificationContent
             due == 0 ? Tone.News : Tone.Turn, "bell.badge", Primary: new("Open Agent Reminders", ActionKind.OpenMain, Prominent: true,
                 Tip: "Open the window with every reminder", Symbol: "macwindow", Display: ButtonDisplay.TitleAndIcon),
             Close: new("Dismiss All", ActionKind.DismissAll, rows.All(r => r.Content.Close?.Enabled != false),
-                Tip: "Dismiss every reminder here: they will not happen. Reopen them from Dismissed."));
+                Tip: "Dismiss every reminder here: they will not happen. Reopen them from Dismissed.",
+                Members: rows.Select(row => row.Item).ToValueList()));
     }
 
     private static CardContent Due(Store store, Reminder r, bool oneLine, bool hairline)

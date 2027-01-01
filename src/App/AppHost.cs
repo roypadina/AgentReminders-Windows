@@ -15,7 +15,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     private const string DidShowWelcome = "didShowWelcome";
     private readonly List<string> early = [];
     private Store? store;
-    private IPopups? popups;
+    private Popups? popups;
     private IMainWindows? windows;
     private StatusItem? tray;
     private KitParts? kit;
@@ -55,7 +55,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
             popups.Attach(store);
             windows = new MainWindows(store, this);
             kit = new(app, this, store, isOwnCopy);
-            tray = new(store, this, kit);
+            tray = new(store, this, kit, popups);
             signIn = isOwnCopy ? CleanUp.SignIn() : null;
 
             SystemEvents.PowerModeChanged += OnPower;
@@ -318,7 +318,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         }
 
         public void End(Guid id, EndedBy who, Why why) => view.End(id, who, why);
-        public void Sound() => view.Sound();  // played when the pop-up is really there
+        public void Sound() => view.Sound();
         public void Announce(string text) => view.Announce(text);
     }
 }
