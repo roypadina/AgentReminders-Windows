@@ -33,7 +33,7 @@ internal static class GuidePages
         new()
         {
             Id = "popup-styles", Introduced = "0.7.0", Title = "Choose how reminders look",
-            Text = "Point at a due Capsule to open it. A reminder that comes back from snooze or is still due after 10 minutes opens fully. Group cards show up to five rows and “+n more” when there are others.",
+            Text = "Point at a due Capsule to open it, or drag any pop-up to move it. A reminder that comes back from snooze or is still due after 10 minutes opens fully. Group cards show up to five rows and “+n more” when there are others.",
             Picture = "A Capsule when a reminder comes due, a Hairline card when it comes back, and one card with several reminder rows.", Art = GuidePictures.Ladder,
         },
         new()
@@ -62,5 +62,14 @@ internal static class GuidePages
         },
     ];
 
-    internal static readonly IReadOnlyList<GuidePage> News = [];
+    internal static readonly IReadOnlyList<GuidePage> News =
+    [
+        new()
+        {
+            Id = "update-notices", Introduced = "NEXT", Title = "Update choices and movable pop-ups",
+            Text = "Choose when to hear about updates in Settings › General. A found version always shows in the tray menu. Drag a pop-up to move it.",
+            Picture = "The Updates settings with Once a week selected and a new version ready.",
+            Art = GuidePictures.UpdateNotices, ShowInGuide = "popup-styles",
+        },
+    ];
 }

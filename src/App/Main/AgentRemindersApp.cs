@@ -39,7 +39,7 @@ internal sealed class AgentRemindersApp
         Menu.Items.Add(Dynamic("_Reminder", ids => Menus.Selection(store, ids)));
         var help = Header("_Help");
         Add(help, Item(new("Agent Reminders Guide", ActionKind.Guide), Run));
-        if (GuidePages.News.Count > 0) Add(help, Item(new("What's New in Agent Reminders", ActionKind.WhatsNew), Run));
+        if (host.HasWhatsNew) Add(help, Item(new("What's New in Agent Reminders", ActionKind.WhatsNew), Run));
         Menu.Items.Add(help);
         Menu.Color(Control.BackgroundProperty, PDColor.Hero);
         Menu.Color(Control.ForegroundProperty, PDColor.Ink);

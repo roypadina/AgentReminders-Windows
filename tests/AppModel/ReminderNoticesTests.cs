@@ -103,8 +103,10 @@ public sealed class ReminderNoticesTests
         Assert.Equal(clock.Now.Plus(PopupPrefs.MarkSeconds), fakes.NextAt);
     }
 
-    [Fact]
-    public void ACardTurnsIntoAMarkAndExpiresAfterLeavingThePointer()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACardTurnsIntoAMarkAndExpiresWhenThePointerOrDragLetsGo(bool dragging)
     {
         var clock = new Clock();
         var fakes = new ModelFakes();
@@ -122,7 +124,7 @@ public sealed class ReminderNoticesTests
         Assert.Equal(opened.ID, mark.ID);
         Assert.Equal("Agent on it", store.Panels.View.Content?.State);
         store.Panels.Shown([mark.ID]);
-        store.Panels.Hold(true, false, false);
+        store.Panels.Hold(!dragging, false, dragging);
         clock.Now = clock.Now.Plus(5);
         store.Tick();
         Assert.Equal(mark.ID, store.Panels.View.Item?.ID);

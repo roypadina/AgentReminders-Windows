@@ -4,6 +4,11 @@ All notable changes to Agent Reminders for Windows are recorded here. The format
 
 ## [Unreleased]
 
+### Added
+
+- Choose when a pop-up tells you about a new version: when it is out, once a week or never. The tray menu and Settings always show it, with the changes of every version you missed.
+- Drag reminder pop-ups where you want them, including grouped reminders.
+
 ## [0.7.0] - 2027-01-01
 
 The first public version, a beta. Agent Reminders brings your coding sessions back. Ask Claude Code or Codex to check something later, and it leaves a reminder with a prompt. When the reminder is due, one click resumes that session or starts a new one.

@@ -19,6 +19,7 @@ internal interface IHostActions
 {
     void ShowWelcome();
     void ShowGuide();
+    bool HasWhatsNew => false;
     void ShowWhatsNew();
     void ShowAgentGuide();
     void ShowAbout();

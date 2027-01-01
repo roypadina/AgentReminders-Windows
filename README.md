@@ -14,7 +14,11 @@ This is a beta and the setup file is not signed yet. Windows may show “Windows
 
 Open **Agent Reminders** from Start and click its icon in the system tray. Create a reminder, then choose what should happen when it comes due. Reminders can repeat or use a different action when they are late. A reminder that comes due while the app is closed appears when you open it again. Turn on **Start with Windows** if you want reminders after a restart.
 
+Drag a reminder pop-up to move it, and drop it near its usual corner to put it back.
+
 **Allow automatic runs** is off by default. Turn it on under **Settings → Agents** only if you trust the software running as your Windows user. **Pause Alerts** holds pop-ups and phone pushes. To pause automatic runs, turn off **Allow automatic runs**.
+
+In **Settings → General → Updates**, choose **When it is out**, **Once a week** or **Never** for update pop-ups, and find the new version and the changes from missed versions in Settings or the tray menu.
 
 ## Use with Claude Code or Codex
 

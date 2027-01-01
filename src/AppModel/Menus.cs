@@ -4,8 +4,8 @@ internal sealed record MenuEntry(string Title, ActionKind Kind = ActionKind.None
     ValueList<MenuEntry>? Children = null, string? ReminderID = null, Remind.Option? Option = null, string? Gesture = null,
     bool Separator = false, string? Symbol = null, string? Tip = null, bool Alternate = false);
 
-internal sealed record TrayMenuState(bool GuideNews = false, bool NewsUnread = false, string? UpdateVersion = null,
-    bool UpdateBusy = false, bool FeedbackVisible = false, bool SupportVisible = false);
+internal sealed record TrayMenuState(bool GuideNews = false, bool NewsUnread = false,
+    bool FeedbackVisible = false, bool SupportVisible = false);
 
 internal static class Menus
 {
@@ -99,7 +99,7 @@ internal static class Menus
         if (state.GuideNews) entries.Add(new("What's New in Agent Reminders", ActionKind.WhatsNew, Symbol: state.NewsUnread ? "New" : null));
         entries.AddRange([
             new("Settings…", ActionKind.Settings, Gesture: Shortcuts.For(ActionKind.Settings)),
-            new(state.UpdateVersion is { } version ? $"Install Update {version}…" : "Check for Updates…", ActionKind.Update, !state.UpdateBusy),
+            new("", ActionKind.Update), // Windows renders this command from the update kit.
             Divider,
             new("Report a Bug…", ActionKind.Report),
             new("Request a Feature…", ActionKind.RequestFeature),

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using PadinaDesign;
@@ -40,7 +41,7 @@ internal sealed class KitParts : IDisposable
         {
             AwaitingWelcome = Json.AsFlag(store.Preference("didShowWelcome")) is not true,
         };
-        Guide = new(App, kept, new(GuidePages.Tour, GuidePages.News, () => host.BusyForGuide));
+        Guide = new(App, kept, new(GuidePages.Tour, GuidePages.News, () => host.BusyForGuide, Changelog: GuideChangelog()));
         Guide.OpenedByUser += news => Usage.Count(news ? UsageCounter.WhatsNewOpened : UsageCounter.GuideOpened);
         Cards = new(App, kept, Usage, TipAddress, Build, () => store.FeedbackDiagnostics(),
             supporterNote: "Tipped on Ko-fi? Add your Ko-fi name and your request goes to the front of my queue.");
@@ -57,6 +58,13 @@ internal sealed class KitParts : IDisposable
     internal UsageData Usage { get; }
     internal Guide Guide { get; }
     internal ContactCards Cards { get; }
+
+    internal static string GuideChangelog()
+    {
+        using var stream = typeof(KitParts).Assembly.GetManifestResourceStream("CHANGELOG.md")!;
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
 
     internal async Task Begin(UpdateOutcome? outcome, bool ranBefore, bool silent)
     {

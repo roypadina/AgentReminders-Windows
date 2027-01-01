@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using PadinaDesign;
+using PadinaKit;
 using static PadinaDesign.PD;
 
 namespace AgentReminders.App;
@@ -11,6 +12,24 @@ namespace AgentReminders.App;
 /// <summary>Windows controls and model content, drawn from fixture reminders. The kit makes each picture inert.</summary>
 internal static class GuidePictures
 {
+    internal static FrameworkElement UpdateNotices() => Picture(UpdateReady());
+
+    internal static FrameworkElement UpdateReady()
+    {
+        var app = new KitApp
+        {
+            Name = AppLook.Name, Slug = KitParts.Slug, Version = "0.7.0", DataFolder = "",
+            Repo = new("https://example.invalid/reminders"), UpdateFeed = new("https://example.invalid/appcast.xml"),
+            UpdateKey = "pictures only",
+        };
+        var kept = new KitStore(null);
+        kept.Set("updates.offeredVersion", "0.9.0.0");
+        kept.Set("updates.offeredVersionText", "0.9.0");
+        var host = new UpdaterHost(() => null, _ => Task.CompletedTask, () => { }, run => run(), () => TimeSpan.Zero);
+        using var updater = new Updater(app, kept, host) { PopUp = UpdatePopUp.Weekly };
+        return new PDPane(UpdateSettings.Group(updater)) { Width = 550 };
+    }
+
     internal static FrameworkElement AgentsSet() => Picture(new Border
     {
         Width = 470,

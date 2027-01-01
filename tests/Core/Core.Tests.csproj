@@ -9,6 +9,7 @@
     <PackageReference Include="xunit.v3" Version="4.0.4" />
     <Using Include="Xunit" />
     <ProjectReference Include="../Support/Support.csproj" />
+    <Compile Include="../../src/App/Popups/PopupHome.cs" Link="PopupHome.cs" />
     <Content Include="../../external/AgentReminders/vectors/**/*.json" LinkBase="vectors" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

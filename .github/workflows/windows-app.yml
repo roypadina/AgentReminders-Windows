@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   windows:
-    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@eb0b2bc139e391f7427d1941bb545ef8cbb5dadb
+    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@50a1533172193173754c1a80835b3fc1772a78e6
     with:
       tests: |
         $env:AGENT_REMINDERS_HOME = Join-Path $env:RUNNER_TEMP 'reminders-windows-tests'

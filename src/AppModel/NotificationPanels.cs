@@ -36,6 +36,7 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     private PopupState state = new(PopupStyle.Hairline);
     internal PopupView View { get; private set; } = PopupView.Empty;
     internal bool IsEmpty => View.Item is null;
+    internal bool HasItems => items.Count != 0;
     private bool Held => pointer || menu || dragging;
 
     internal DateTimeOffset? NextChange => marks.Where(m => m.ShownAt is null || !Held)

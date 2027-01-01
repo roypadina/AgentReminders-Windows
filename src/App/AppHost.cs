@@ -247,7 +247,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         if (about is null)
         {
             about = new PDWindow("About Agent Reminders", AboutWindow.Content($"{kit!.App.Version} ({KitParts.Build})", CheckForUpdates,
-                Support, ShowGuide, ReportBug, RequestFeature, kit.App.CanUpdate), AboutWindow.Width);
+                Support, ShowGuide, ReportBug, RequestFeature, kit.Updater), AboutWindow.Width);
             about.Closed += (_, _) => about = null;
         }
         about.Bring();
@@ -265,8 +265,9 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     }
 
     public void ShowGuide() { BeforeWindow(); kit?.Guide.ShowTour(); }
+    public bool HasWhatsNew => kit?.Guide.MenuEntries().Count > 1;
     public void ShowWhatsNew() { BeforeWindow(); kit?.Guide.ShowNews(); }
-    public void CheckForUpdates() { BeforeWindow(); if (kit is { } parts) UpdateMenu.Entry(parts.Updater).Run?.Invoke(); }
+    public void CheckForUpdates() { if (kit is { } parts) StatusItem.UpdateCommand(parts.Updater, BeforeWindow).Run?.Invoke(); }
     public void ReportBug() { BeforeWindow(); kit?.Cards.Report.Show(FeedbackKind.Bug); }
     public void RequestFeature() { BeforeWindow(); kit?.Cards.Report.Show(FeedbackKind.Feature); }
     private void Support() { kit?.MakeWay(); kit?.Cards.OpenTip(); }

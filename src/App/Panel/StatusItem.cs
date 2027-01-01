@@ -69,13 +69,9 @@ internal sealed class StatusItem : IDisposable
         var shift = GetKeyState(0x10) < 0;
         var guide = kit.Guide.MenuEntries();
         var cards = kit.Cards.Entries();
-        var updater = UpdateMenu.Entry(kit.Updater);
-        var updateStatus = kit.Updater.State.Status;
         var feedback = cards.FirstOrDefault()?.Title.StartsWith("Feedback for ", StringComparison.Ordinal) == true;
         var support = cards.Count > 0 && !feedback;
         var entries = Menus.Tray(store, new(GuideNews: guide.Count > 1, NewsUnread: guide.Last().Key == "New",
-            UpdateVersion: kit.Updater.State.Version, UpdateBusy: !updater.Enabled ||
-                updateStatus is UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Installing,
             FeedbackVisible: feedback, SupportVisible: support));
 
         var shown = store.Due.ToDictionary(r => r.Id, StringComparer.Ordinal);
@@ -85,6 +81,11 @@ internal sealed class StatusItem : IDisposable
         {
             if (entry.Alternate && !shift || shift && entry.Kind == ActionKind.Guide ||
                 entry.Kind == ActionKind.WhatsNew && entry.Alternate && GuidePages.News.Count == 0) continue;
+            if (entry.Kind == ActionKind.Update)
+            {
+                rendered.Add(UpdateCommand(kit.Updater, host.BeforeWindow));
+                continue;
+            }
             if (shift && entry.Kind == ActionKind.Report)
             {
                 rendered.Add(new("Show Feedback Prompt Now", () => { ClosePanel(); kit.PreviewFeedback(); }));
@@ -108,6 +109,17 @@ internal sealed class StatusItem : IDisposable
         return rendered;
     }
 
+    internal static PDMenuEntry UpdateCommand(Updater updater, Action beforeWindow)
+    {
+        var command = UpdateMenu.Entry(updater);
+        return command with { Run = () =>
+        {
+            if (!command.Enabled) return;
+            beforeWindow();
+            command.Run?.Invoke();
+        } };
+    }
+
     internal static PDMenuEntry? Render(MenuEntry entry, Action<MenuEntry> invoke) => entry.Separator ? null :
         new(entry.Title, entry.Children is null && entry.Kind != ActionKind.None ? () => invoke(entry) : null,
             entry.Gesture ?? (entry.Symbol == "New" ? "New" : ""), entry.Symbol is { } glyph and not "New" ? AppLook.Glyph(glyph) : null,
@@ -126,7 +138,6 @@ internal sealed class StatusItem : IDisposable
             case ActionKind.WhatsNew when entry.Alternate: host.BeforeWindow(); kit.Guide.ShowAllNews(); break;
             case ActionKind.WhatsNew: host.ShowWhatsNew(); break;
             case ActionKind.Settings: host.ShowSettings(); break;
-            case ActionKind.Update: host.CheckForUpdates(); break;
             case ActionKind.Report: host.ReportBug(); break;
             case ActionKind.RequestFeature: host.RequestFeature(); break;
             case ActionKind.About: host.ShowAbout(); break;

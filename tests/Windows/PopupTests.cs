@@ -11,7 +11,7 @@ using PadinaDesign;
 
 namespace AgentReminders.Tests;
 
-public sealed class PopupTests
+public sealed partial class PopupTests
 {
     [Fact]
     public async Task SingleCapsuleOpensOnHoverAndClickAndDefersARestyle()
@@ -342,18 +342,6 @@ public sealed class PopupTests
     }
 
     [Fact]
-    public void TopRightFitsThePhysicalWorkAreaAt150Percent()
-    {
-        var wide = new Rect(-1920, 60, 1920, 920);
-        Assert.Equal(new Rect(-648, 78, 630, 300), PopupPlacement.TopRight(wide, new Size(630, 300), 1.5));
-
-        var narrow = new Rect(2050, 0, 150, 130);
-        var fitted = PopupPlacement.TopRight(narrow, new Size(630, 300), 1.5);
-        Assert.True(narrow.Contains(fitted));
-        Assert.Equal(new Rect(2068, 18, 114, 94), fitted);
-    }
-
-    [Fact]
     public async Task TheLivePopupAnchorsToItsNativeMonitorsWorkArea()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -381,7 +369,7 @@ public sealed class PopupTests
                 var scale = GetDpiForMonitor(monitor, 0, out var dpi, out _) == 0 && dpi != 0 ? dpi / 96.0 : 1;
                 var work = info.Work.Bounds;
                 var bounds = edges.Bounds;
-                var expected = PopupPlacement.TopRight(work, bounds.Size, scale);
+                var expected = TopRight(work, bounds.Size, scale);
                 Assert.True(work.Contains(bounds), $"{bounds} outside {work}");
                 Assert.InRange(Math.Abs(bounds.X - expected.X), 0, 1);
                 Assert.InRange(Math.Abs(bounds.Y - expected.Y), 0, 1);
@@ -415,7 +403,7 @@ public sealed class PopupTests
                 var hwnd = new WindowInteropHelper(window).Handle;
                 var scale = VisualTreeHelper.GetDpi(face).DpiScaleX;
                 var work = new Rect(-32000, -32000, 520, 370);
-                PopupPlacement.Attach(face, face.Fit, () => (work, scale));
+                PopupPlacement.Attach(face, new PDPopupSpot(), () => (work, scale));
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 var before = CheckBounds(work);
 
@@ -425,7 +413,7 @@ public sealed class PopupTests
                 var after = CheckBounds(work);
                 Assert.True(after.Width < before.Width);
                 Assert.True(after.Height < before.Height);
-                Assert.Equal(after, PopupPlacement.TopRight(work, after.Size, scale));
+                Assert.Equal(after, TopRight(work, after.Size, scale));
                 Assert.True(Assert.Single(LiveFocus.Descendants(face).OfType<ScrollViewer>()).ScrollableHeight > 0);
 
                 Rect CheckBounds(Rect area)
@@ -438,6 +426,13 @@ public sealed class PopupTests
             }
             finally { window.Close(); }
         });
+    }
+
+    private static Rect TopRight(Rect work, Size size, double scale)
+    {
+        var frame = PopupHome.TopRight(new((int)work.X, (int)work.Y, (int)work.Width, (int)work.Height),
+            new((int)size.Width, (int)size.Height), scale, fit: true);
+        return new(frame.X, frame.Y, frame.Width, frame.Height);
     }
 
     private static AlertPanel Bind(Store store, Func<bool>? held = null, double width = 420,

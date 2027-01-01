@@ -12,6 +12,35 @@ public sealed class PopupPictures
     private const string LongTitle = "Quarterly planning sync with the whole customer integrations team, including the questions from the last review and the revised rollout dates for each location";
 
     [Fact]
+    public Task MovedReminderOnADesktop() => WpfHost.Run(() =>
+    {
+        using var store = Fixtures.SampleStore(new Clock());
+        WpfHost.Save("popup-moved", () =>
+        {
+            var desktop = new Canvas().Color(Panel.BackgroundProperty, PDColor.Window);
+            var taskbar = new Border { Width = 960, Height = 40 }.Color(Border.BackgroundProperty, PDColor.Hero);
+            Put(taskbar, 0, 456);
+            Put(Face(Single(store, "1a2b3c4d", open: true)), 66, 176);
+            Put(Face(Single(store, "2b3c4d5e")), 528, 12);
+            return desktop;
+
+            void Put(FrameworkElement view, double x, double y)
+            {
+                Canvas.SetLeft(view, x);
+                Canvas.SetTop(view, y);
+                desktop.Children.Add(view);
+            }
+        }, 960, 496);
+
+        static AlertPanel Face(PopupView view)
+        {
+            var face = new AlertPanel((_, _) => { }, _ => { }, _ => { }, (_, _, _) => { });
+            face.Show(view);
+            return face;
+        }
+    });
+
+    [Fact]
     public async Task SingleCards()
     {
         if (!OperatingSystem.IsWindows()) return;

@@ -19,6 +19,7 @@
     <ProjectReference Include="../../external/PadinaDesignSystem/windows/PadinaKit/PadinaKit.csproj" />
     <EmbeddedResource Include="../../external/AgentReminders/docs/icon-beta.png" LogicalName="icon.png" />
     <EmbeddedResource Include="Resources/AgentReminders.ico" LogicalName="AgentReminders.ico" />
+    <EmbeddedResource Include="../../CHANGELOG.md" LogicalName="CHANGELOG.md" />
     <InternalsVisibleTo Include="AgentReminders.Windows.Tests" />
   </ItemGroup>
   <!-- Update feed, its key and the relay for reports: given by a release build, empty in a build from source. -->

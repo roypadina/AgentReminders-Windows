@@ -40,11 +40,42 @@ public sealed class AppShellTests
     }
 
     [Fact]
-    public void FirstTourHasNinePagesAndNoNews()
+    public void TourAndUpdateNewsFollowTheGuideRules()
     {
         Assert.Equal(9, GuidePages.Tour.Count);
-        Assert.Empty(GuidePages.News);
+        var page = Assert.Single(GuidePages.News);
+        Assert.Equal("update-notices", page.Id);
+        var tour = Assert.Single(GuidePages.Tour, tour => tour.Id == page.ShowInGuide);
+        Assert.Equal("popup-styles", tour.Id);
+        Assert.Contains("drag", page.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("drag", tour.Text, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(GuideRules.Check(GuidePages.Tour, GuidePages.News));
+        Assert.Contains("## [0.7.0]", KitParts.GuideChangelog());
+    }
+
+    [Fact]
+    public void TrayUsesTheCachedOfferEvenWithUpdatePopupsOff()
+    {
+        var app = new KitApp
+        {
+            Name = AppLook.Name, Slug = KitParts.Slug, Version = "0.7.0", DataFolder = "",
+            Repo = new("https://example.invalid/reminders"), UpdateFeed = new("https://example.invalid/appcast.xml"),
+            UpdateKey = "test only",
+        };
+        var kept = new KitStore(null);
+        kept.Set("updates.offeredVersion", "0.9.0.0");
+        kept.Set("updates.offeredVersionText", "0.9.0");
+        var host = new UpdaterHost(() => null, _ => Task.CompletedTask, () => { }, run => run(), () => TimeSpan.Zero);
+        using var updater = new Updater(app, kept, host) { CheckAutomatically = false, PopUp = UpdatePopUp.Never };
+        Assert.Null(updater.State.Version);
+        Assert.Equal("0.9.0", updater.OfferedVersion);
+        var entry = StatusItem.UpdateCommand(updater, Nothing);
+        Assert.Equal("Install Update 0.9.0…", entry.Title);
+        Assert.True(entry.Enabled);
+        Assert.NotNull(entry.Run);
+        Assert.Equal(UpdateMenu.Entry(updater).Glyph, entry.Glyph);
+        kept.Remove("updates.offeredVersion", "updates.offeredVersionText");
+        Assert.Equal("Check for Updates…", StatusItem.UpdateCommand(updater, Nothing).Title);
     }
 
     [Fact]
@@ -150,8 +181,9 @@ public sealed class AppShellTests
             WpfHost.Save("agent-guide", () => AgentGuideWindow.Content(), 740, 540);
             WpfHost.Save("agent-guide-hebrew", () => AgentGuideWindow.Content("בדיקה\n" + AgentSetup.Guide), 550, 400);
             WpfHost.Save("agent-guide-empty", () => AgentGuideWindow.Content(""), 550, 400);
-            foreach (var page in GuidePages.Tour)
+            foreach (var page in GuidePages.Tour.Concat(GuidePages.News))
                 WpfHost.Save("guide-" + page.Id, () => GuidePage(page), 560, 540);
+            WpfHost.Save("settings-update-ready", GuidePictures.UpdateReady, 550, 0);
         });
     }
 

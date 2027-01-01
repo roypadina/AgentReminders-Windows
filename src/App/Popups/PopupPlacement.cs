@@ -1,8 +1,11 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using PadinaDesign;
+using PixelRect = System.Drawing.Rectangle;
+using PixelSize = System.Drawing.Size;
 
 namespace AgentReminders.App;
 
@@ -13,39 +16,48 @@ internal static class PopupPlacement
     private const uint NearestMonitor = 2;
     private const uint NoSize = 1, NoMove = 2, NoZOrder = 4, NoActivate = 0x10;
     private const int WindowPosChanging = 0x46, SettingChange = 0x1A, DisplayChange = 0x7E, DpiChange = 0x02E0;
-    private const double Edge = 12;
 
-    internal static Size InitialRoom() => Inside(PDScreen.Room(), 1);
+    internal static Size InitialRoom(PDPopupSpot spot) =>
+        Inside(spot.Room ?? PDScreen.Room(), 1);
 
     private static Size Inside(Rect pixels, double scale)
     {
-        var margin = Margin(scale);
+        var margin = PopupHome.Margin(scale);
         return new(Math.Max(1, (pixels.Width - 2 * margin) / scale),
             Math.Max(1, (pixels.Height - 2 * margin) / scale - 2));
     }
 
-    internal static void Attach(FrameworkElement face, Action<Size> fit, Func<(Rect Work, double Scale)>? workArea = null)
+    internal static Action Attach(AlertPanel face, PDPopupSpot spot, Func<(Rect Work, double Scale)>? workArea = null,
+        Func<bool>? pointerOver = null)
     {
         if (Window.GetWindow(face) is not { } window ||
-            PresentationSource.FromVisual(face) is not HwndSource source || PDScreen.MadeUp is not null && workArea is null) return;
+            PresentationSource.FromVisual(face) is not HwndSource source ||
+            PDScreen.MadeUp is not null && workArea is null) return () => { };
         var handle = source.Handle;
         var monitor = GetCursorPos(out var pointer) ? MonitorFromPoint(pointer, NearestMonitor) : 0;
         DispatcherOperation? refit = null;
 
-        // WPF proposes its current DPI's size. The native move uses physical pixels and
-        // keeps its monitor until that monitor disappears, even when the mouse leaves.
         source.AddHook(Place);
+        window.AddHandler(Mouse.GotMouseCaptureEvent, (MouseEventHandler)RestoreHome, true);
         window.DpiChanged += OnDpiChanged;
+        window.IsVisibleChanged += OnVisibilityChanged;
         window.Closed += (_, _) =>
         {
             refit?.Abort();
+            window.RemoveHandler(Mouse.GotMouseCaptureEvent, (MouseEventHandler)RestoreHome);
             window.DpiChanged -= OnDpiChanged;
+            window.IsVisibleChanged -= OnVisibilityChanged;
             if (!source.IsDisposed) source.RemoveHook(Place);
         };
         FitAndPlace();
+        return QueueFit;
 
         void QueueFit() => refit ??= window.Dispatcher.InvokeAsync(FitAndPlace, DispatcherPriority.Loaded);
         void OnDpiChanged(object sender, DpiChangedEventArgs e) => QueueFit();
+        void OnVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            if (window.IsVisible) QueueFit();
+        }
 
         (Rect Work, double Scale) CurrentArea()
         {
@@ -58,17 +70,67 @@ internal static class PopupPlacement
             return (bounds.Bounds, scale);
         }
 
+        (int Top, int Height, double Scale)? RoomBelow()
+        {
+            if (spot.IsDragging || !window.IsVisible || pointerOver?.Invoke() != true ||
+                !GetWindowRect(handle, out var frame) ||
+                !WorkArea(MonitorFromWindow(handle, NearestMonitor), out var work, out var scale) ||
+                frame.Top < work.Top || frame.Top >= work.Bottom) return null;
+            return (frame.Top, work.Bottom - frame.Top, scale);
+        }
+
         void FitAndPlace()
         {
             refit = null;
+            if (spot.IsDragging) return;
             var (work, scale) = CurrentArea();
             if (work.IsEmpty) return;
-            var available = Inside(work, scale);
-            var primary = InitialRoom(); // The kit still measures Own pop-ups against this work area.
-            fit(new Size(Math.Min(primary.Width, available.Width), Math.Min(primary.Height, available.Height)));
+            if (spot.Room is { } moved)
+            {
+                var available = Inside(moved, 1);
+                if (RoomBelow() is { } held)
+                    available.Height = Math.Min(available.Height, Math.Max(1, Math.Floor(held.Height / held.Scale)));
+                face.Fit(available);
+            }
+            else
+            {
+                var available = Inside(work, scale);
+                var primary = InitialRoom(spot); // The kit still measures the unmoved column on the primary screen.
+                face.Fit(new Size(Math.Min(primary.Width, available.Width), Math.Min(primary.Height, available.Height)));
+            }
             window.SizeToContent = SizeToContent.WidthAndHeight;
             window.UpdateLayout();
             SetWindowPos(handle, 0, 0, 0, 0, 0, NoSize | NoZOrder | NoActivate);
+        }
+
+        PDPixels? Frame()
+        {
+            var (work, scale) = CurrentArea();
+            var size = face.DesiredSize;
+            if (work.IsEmpty || size.Width <= 0 || size.Height <= 0) return null;
+            var area = new PixelRect((int)work.X, (int)work.Y, (int)work.Width, (int)work.Height);
+            var pixels = new PixelSize((int)Math.Round(Math.Ceiling(size.Width) * scale),
+                (int)Math.Round(Math.Ceiling(size.Height) * scale));
+            // Restore at the moved screen's DPI using the measured size in units.
+            var moved = spot.IsMoved;
+            var home = PopupHome.TopRight(area, pixels, scale, fit: !moved);
+            var normal = new PDPixels(home.X, home.Y, home.Width, home.Height);
+            var placed = spot.Place(normal, scale);
+            // After a taller layout was shifted up, Restore can move a shrinking card
+            // down toward its saved anchor. Keep the visible top until the pointer leaves.
+            if (moved && RoomBelow() is { } held)
+                return placed with { Y = held.Top, Height = Math.Min(placed.Height, held.Height) };
+            if (!moved || spot.IsDragging || placed != normal) return placed;
+            // The saved work area can shrink before the DPI/work-area refit.
+            home = PopupHome.TopRight(area, pixels, scale, fit: true);
+            return new(home.X, home.Y, home.Width, home.Height);
+        }
+
+        void RestoreHome(object sender, MouseEventArgs e)
+        {
+            // The kit sets its column home before moving. When its move was a no-op,
+            // capture still reasserts our home before the kit can test the drop.
+            if (spot.IsDragging) Frame();
         }
 
         nint Place(nint hwnd, int message, nint wparam, nint lparam, ref bool handled)
@@ -81,29 +143,14 @@ internal static class PopupPlacement
             if (message != WindowPosChanging) return 0;
             var move = Marshal.PtrToStructure<WindowPosition>(lparam);
             if ((move.Flags & (NoMove | NoSize)) == (NoMove | NoSize)) return 0;
-            var (work, scale) = CurrentArea();
-            if (work.IsEmpty) return 0;
-            var size = new Size(Math.Max(0, move.Width), Math.Max(0, move.Height));
-            if ((move.Flags & NoSize) != 0 && GetWindowRect(hwnd, out var windowBounds))
-                size = windowBounds.Bounds.Size;
-            var at = TopRight(work, size, scale);
-            (move.X, move.Y) = ((int)at.X, (int)at.Y);
-            if ((move.Flags & NoSize) == 0) (move.Width, move.Height) = ((int)at.Width, (int)at.Height);
-            move.Flags &= ~NoMove;
+            // SetHome precedes the kit's move. Place records the app's home and returns
+            // the frame under the pointer during a drag, or the saved frame after a drop.
+            if (Frame() is not { } at) return 0;
+            (move.X, move.Y, move.Width, move.Height) = (at.X, at.Y, at.Width, at.Height);
+            move.Flags &= ~(NoMove | NoSize);
             Marshal.StructureToPtr(move, lparam, fDeleteOld: false);
             return 0;
         }
-    }
-
-    private static int Margin(double scale) => (int)Math.Round(Edge * scale);
-
-    internal static Rect TopRight(Rect work, Size size, double scale)
-    {
-        var edgeX = Math.Min(Margin(scale), Math.Max(0, (int)(work.Width - 1) / 2));
-        var edgeY = Math.Min(Margin(scale), Math.Max(0, (int)(work.Height - 1) / 2));
-        var width = Math.Min(size.Width, work.Width - 2 * edgeX);
-        var height = Math.Min(size.Height, work.Height - 2 * edgeY);
-        return new Rect(work.Right - width - edgeX, work.Top + edgeY, width, height);
     }
 
     internal static Func<bool>? TrackPointer(Window window)
