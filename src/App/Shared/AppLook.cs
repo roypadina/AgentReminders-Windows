@@ -19,6 +19,7 @@ internal static class AppLook
         "plus.bubble" => PDGlyph.Chat,
         "plus" => PDGlyph.Add,
         "arrow.uturn.backward" or "arrow.uturn.backward.circle" => PDGlyph.Undo,
+        "info.circle" => PDGlyph.Info,
         "clock.arrow.circlepath" => "\uE81C",
         "clock.badge.exclamationmark" or "hourglass" => PDGlyph.Clock,
         "moon.zzz" => "\uE708",
