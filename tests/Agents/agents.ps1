@@ -217,8 +217,8 @@ foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seco
 
 function Test-AgentDiscovery([string]$LiveHome) {
     # A private npm prefix with the same shim layout as a user's global install.
-    $null = Invoke-Shell 'cmd' 'call npm.cmd install --global --prefix pinned-agents --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0' 0 $LiveHome
-    $prefix = Join-Path $LiveHome 'pinned-agents'
+    $null = Invoke-Shell 'cmd' 'call npm.cmd install --global --prefix npm --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0' 0 $LiveHome
+    $prefix = Join-Path $LiveHome 'npm'
     $claude = Join-Path $prefix 'node_modules\@anthropic-ai\claude-code\bin\claude.exe'
     $codex = Join-Path $prefix 'node_modules\@openai\codex\bin\codex.js'
     $claudeVersion = (Invoke-Checked $claude @('--version') 0 $LiveHome).Out
@@ -261,7 +261,7 @@ function Test-AgentDiscovery([string]$LiveHome) {
 }
 
 $fixture = Assert-TestHome
-$scratch = Join-Path $fixture "shell checks $([Guid]::NewGuid().ToString('N'))"
+$scratch = Join-Path $fixture "shell checks $([Guid]::NewGuid().ToString('N').Substring(0, 8))"
 $published = Join-Path $scratch 'published app'
 $null = [IO.Directory]::CreateDirectory($scratch)
 try {

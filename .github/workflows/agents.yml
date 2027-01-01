@@ -39,7 +39,7 @@ jobs:
       - name: Check the bundled command from four shells and agent setup
         shell: pwsh
         run: |
-          $env:AGENT_REMINDERS_HOME = Join-Path ([IO.Path]::GetTempPath()) "reminder tests $([Guid]::NewGuid().ToString('N'))"
+          $env:AGENT_REMINDERS_HOME = Join-Path ([IO.Path]::GetTempPath()) "reminder tests $([Guid]::NewGuid().ToString('N').Substring(0, 8))"
           $null = [IO.Directory]::CreateDirectory($env:AGENT_REMINDERS_HOME)
           try { ./tests/Agents/agents.ps1 }
           finally { Remove-Item -LiteralPath $env:AGENT_REMINDERS_HOME -Force -Recurse }
