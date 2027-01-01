@@ -28,3 +28,5 @@ Twin compares against `87b107d6d74db0869fed3ecab18ec9e49af64541`. The maintainer
 | One text for agents on both systems: Codex in its sandbox and its own session, no empty `AGENTS.md` | `97355e0` | 2027-01-01 | done `9755dcd` |
 | One run for one planned time, also after Undo, an edit or a move while it runs; such a run is one of its `--times` | `ad0fb1f`, `8ff4127`, `c98ff34` | 2027-01-01 | done `9755dcd` |
 | A new reminder shows no problem before something is typed | `2fa57c4` | 2027-01-01 | done `30bb3d6` |
+| Undo and Redo start nothing: an overdue reminder comes back for a click | `3296a4b` | 2027-01-02 | done `d987fbf` |
+| `--times` counts right after an early run: a moved time starts fresh, a time moved back keeps its run | `e2cfdfc` | 2027-01-02 | done `b71195f` |
