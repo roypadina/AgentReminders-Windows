@@ -37,7 +37,7 @@ internal static class Files
     internal static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     /// <summary>Whole files only: a temporary file beside it, then a replace that works while others read. Throws when it cannot.</summary>
-    internal static void Write(string path, ReadOnlySpan<byte> data)
+    internal static void Write(string path, ReadOnlySpan<byte> data, TimeSpan? patience = null)
     {
         AppHome.Guard(path);
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -50,7 +50,7 @@ internal static class Files
                 stream.Write(data);
                 stream.Flush(flushToDisk: true);
             }
-            Replace(temp, path);
+            Replace(temp, path, patience);
         }
         catch
         {
@@ -60,7 +60,7 @@ internal static class Files
     }
 
     /// <summary>Moves <paramref name="from"/> over <paramref name="to"/>, also while others have <paramref name="to"/> open.</summary>
-    internal static void Replace(string from, string to)
+    internal static void Replace(string from, string to, TimeSpan? patience = null)
     {
         AppHome.Guard(to);
         var clock = Stopwatch.StartNew();
@@ -72,7 +72,7 @@ internal static class Files
                 else File.Move(from, to, overwrite: true);
                 return;
             }
-            catch (Exception e) when (IsBusy(e) && File.Exists(from) && clock.Elapsed < Patience) { Thread.Sleep(2); }
+            catch (Exception e) when (IsBusy(e) && File.Exists(from) && clock.Elapsed < (patience ?? Patience)) { Thread.Sleep(2); }
         }
     }
 

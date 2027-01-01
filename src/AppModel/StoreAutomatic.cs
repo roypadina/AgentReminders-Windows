@@ -27,12 +27,11 @@ internal sealed partial class Store
     // A claim that cannot be deleted now is no sign of an interrupted run; the next tick tries again.
     private void DeleteClaim(string path)
     {
-        try
-        {
-            Files.Delete(path, TimeSpan.Zero);
-            spentClaims.Remove(path);
-        }
-        catch (Exception error) when (PreferenceProblem(error)) { spentClaims.Add(path); }
+        var deleted = false;
+        try { deleted = Files.Delete(path, TimeSpan.Zero); }
+        catch (Exception error) when (PreferenceProblem(error)) { }
+        if (deleted) spentClaims.Remove(path);
+        else spentClaims.Add(path);
     }
 
     private void RecoverInterrupted()
@@ -124,6 +123,7 @@ internal sealed partial class Store
             return;
         }
         foreach (var run in claimed) automaticQueue.Enqueue(run);
+        var cutOff = new List<string>();
         foreach (var old in pending)
         {
             var next = Reminder(old.Id);
@@ -137,12 +137,16 @@ internal sealed partial class Store
                 if (interrupted.Remove(r.Id, out var cut))
                 {
                     ReleaseClaim(cut);
-                    Panels.ShowNote("Earlier run was interrupted", $"Agent Reminders closed while it was running {r.Title}. Its next time has come.");
+                    cutOff.Add(r.Title);
                 }
             }
-            if (r.HandledAt == at && !RunningAutomatically(r.Id))
+            // The phone's topic is one of the settings: unreadable, it may be one the user has removed.
+            if (readable && r.HandledAt == at && !RunningAutomatically(r.Id))
                 Push(r, r.Status == ReminderStatus.Expired ? PhoneKind.Expired : PhoneKind.Due);
         }
+        if (cutOff.Count != 0)
+            Panels.ShowNote(cutOff.Count == 1 ? "Earlier run was interrupted" : "Earlier runs were interrupted",
+                "Agent Reminders closed before these ended. Their next time has come: " + string.Join(", ", cutOff));
         skippedAutomatic.UnionWith(plan.Skipped);
     }
 

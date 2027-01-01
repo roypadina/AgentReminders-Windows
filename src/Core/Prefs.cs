@@ -37,11 +37,12 @@ internal sealed class Prefs
         lock (gate) return Json.Copy(Load()?[key]);
     }
 
-    /// <summary>Null removes the key. A lock or write failure throws.</summary>
+    /// <summary>Null removes the key. A lock or write failure throws. <paramref name="wait"/> is for the lock and the write together.</summary>
     internal void Set(string key, JsonNode? value, TimeSpan? wait = null)
     {
         lock (gate)
         {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             using var held = path is null ? null : Files.Lock(Path.Combine(Path.GetDirectoryName(path)!, "settings.lock"), wait ?? LockWait);
             var stored = Load(wait is null ? null : TimeSpan.Zero);
             var updated = stored ?? new JsonObject();
@@ -49,7 +50,7 @@ internal sealed class Prefs
             else updated[key] = Json.Copy(value);
             if (path is null) return;
             if (stored is null) Files.SetAside(path, "settings");
-            Files.Write(path, Json.Bytes(updated, JsonStyle.Pretties));
+            Files.Write(path, Json.Bytes(updated, JsonStyle.Pretties), wait - clock.Elapsed);
         }
     }
 

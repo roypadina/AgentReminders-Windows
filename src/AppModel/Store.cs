@@ -175,7 +175,7 @@ internal sealed partial class Store : IDisposable
     internal bool SetPreference(string key, JsonNode? value)
     {
         var saved = (key != LaunchSettings.Key.NtfyServer || PinLegacyPhoneSecrets()) && TrySetPreference(key, value);
-        if (!saved) ReadPreferences();
+        if (!saved) ReadPreferences(TimeSpan.Zero);
         Sync(handle: false);
         return saved;
     }

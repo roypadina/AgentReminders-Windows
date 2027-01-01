@@ -210,6 +210,7 @@ public sealed class SchedulerReviewTests
         using (Files.Lock(folder["settings.lock"], TimeSpan.Zero))
         {
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            using var data = Files.Lock(folder["settings.json"], TimeSpan.Zero);
             Assert.False(store.SetPreference("showCount", false));
             Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1), elapsed.Elapsed.ToString());
         }
@@ -383,17 +384,26 @@ public sealed class SchedulerReviewTests
         Session(id, due) with { Action = ReminderAction.Command, Cwd = folder.Path, Command = "test",
             Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: left) };
 
-    [Fact]
-    public async Task ARunStartedEarlyThatCrossesItsTimeIsThatTimesRun()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunStartedEarlyThatCrossesItsTimeIsThatTimesRun(bool repeats)
     {
         using var folder = new TestFolder();
         var clock = new Clock();
-        var r = Minutely(1, clock.Now.Plus(10), folder) with { Repeating = null };
+        var r = Minutely(1, clock.Now.Plus(10), folder, left: 0);
+        if (!repeats) r = r with { Repeating = null };
         var fakes = new ModelFakes();
         var release = new TaskCompletionSource<(int, bool)>();
         var calls = 0;
-        fakes.OnCommand = (_, _, _) => { calls++; return release.Task; };
-        using var store = fakes.Store(Seed(null, r), clock, prefs: On(), home: folder.Path);
+        fakes.OnCommand = async (_, _, log) =>
+        {
+            calls++;
+            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            File.WriteAllText(log, "output");
+            return await release.Task;
+        };
+        using var store = fakes.Store(Seed(folder["reminders.json"], r), clock, prefs: On(), home: folder.Path);
         store.Start();
         var run = store.Run(r.Id)!;
         clock.Now = r.DueAt.Plus(5);
@@ -402,8 +412,75 @@ public sealed class SchedulerReviewTests
         await run;
         store.Tick();
         await store.AutomaticDrain;
+        Assert.Equal("output", File.ReadAllText(store.OutputLog(store.Reminder(r.Id)!)!));
+        clock.Now = r.DueAt.Plus(65);
+        store.Tick();
+        await store.AutomaticDrain;
         Assert.Equal(1, calls);
         Assert.Contains(r.Id, store.Failures);
+    }
+
+    [Fact]
+    public async Task TwoInterruptedSeriesAreNamedInOneNote()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var file = Seed(folder["reminders.json"], Minutely(1, clock.Now, folder), Minutely(2, clock.Now, folder));
+        using (var store = new ModelFakes { OnCommand = (_, _, _) => new TaskCompletionSource<(int, bool)>().Task }
+                   .Store(file, clock, prefs: On(), home: folder.Path)) store.Start();
+        clock.Now = clock.Now.Plus(60);
+        var fakes = new ModelFakes { OnCommand = (_, _, _) => Task.FromResult((23, false)) };
+        using var reopened = fakes.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
+        reopened.Start();
+        await reopened.AutomaticDrain;
+        Assert.Contains(fakes.Announcements, text => text.Contains("Test 1, Test 2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AClaimAnotherProgramHoldsIsNoInterruption()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to delete a file that is open");
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Minutely(1, clock.Now, folder);
+        IDisposable? held = null;
+        var fakes = new ModelFakes { OnCommand = (_, _, _) =>
+        {
+            held = Files.Lock(Assert.Single(Directory.GetFiles(folder["runs"], "*.claim")), TimeSpan.Zero);
+            return Task.FromResult((23, false));
+        } };
+        using var store = fakes.Store(Seed(folder["reminders.json"], r), clock, prefs: On(), home: folder.Path);
+        store.Start();
+        await store.AutomaticDrain;
+        using (held)
+        {
+            store.Tick();
+            store.Tick();
+            Assert.Equal("The command exited with status 23", store.Failures[r.Id].Message);
+        }
+        store.Tick();
+        Assert.Empty(Directory.GetFiles(folder["runs"], "*.claim"));
+        Assert.Equal("The command exited with status 23", store.Failures[r.Id].Message);
+    }
+
+    [Fact]
+    public void AnExpiryWithUnreadableSettingsSendsNothingToThePhone()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Session(1, clock.Now.Plus(60)) with { Auto = false, Push = true, LateRules = [new(60, LateRule.Kind.Expire)] };
+        var file = Seed(null, r);
+        var prefs = Prefs.File(folder["settings.json"]);
+        prefs.Set(LaunchSettings.Key.NtfyTopic, "made-up");
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock, prefs: prefs);
+        store.Start();
+        prefs.Set(LaunchSettings.Key.NtfyTopic, null);
+        using var held = Files.Lock(folder["settings.json"], TimeSpan.Zero);
+        clock.Now = r.DueAt.Plus(120);
+        store.Tick();
+        Assert.Equal(ReminderStatus.Expired, file.Load().Reminders[0].Status);
+        Assert.Empty(fakes.Pushes);
     }
 
     [Fact]
