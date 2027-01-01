@@ -25,6 +25,91 @@ public sealed class EditorReviewTests
         Assert.False(saved.Auto);
     }
 
+    [Theory]
+    [InlineData("command", "auto", false)]
+    [InlineData("title", "auto", true)]
+    [InlineData("rule", "auto", false)]
+    [InlineData("rule", "rule", false)]
+    [InlineData("command", "rule", true)]
+    [InlineData("auto", "rule", false)]
+    [InlineData("auto", "notes", false)]
+    public void WhatNobodySawIsNotSaved(string mine, string theirs, bool saved)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = new Reminder("abcd0001", "Before", clock.Now.Plus(600), clock.Now, "user")
+            { Action = ReminderAction.Command, Command = "old", Cwd = folder.Path };
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = [r]);
+        using var store = new ModelFakes().Store(file, clock, home: folder.Path);
+        var editor = new EditorModel(store, new(r.Id));
+        if (mine == "rule") editor.AddRule();
+        else editor.Update(x => mine switch { "command" => x with { Command = "new" }, "auto" => x with { Auto = true }, _ => x with { Title = "My title" } });
+        var changed = theirs switch
+        {
+            "auto" => r with { Auto = true },
+            "notes" => r with { Notes = "Theirs" },
+            _ => r with { LateRules = [new LateRule(7200, LateRule.Kind.Expire)] },
+        };
+        file.Mutate(data => data.Reminders = [changed]);
+        Assert.Equal(saved, editor.Save());
+        var now = Assert.Single(file.Load().Reminders);
+        if (saved)
+        {
+            Assert.Equal(mine == "command" ? "new" : "old", now.Command);
+            Assert.Equal((changed.Auto, changed.LateRules), (now.Auto, now.LateRules));
+            return;
+        }
+        Assert.Equal(changed, now);
+        Assert.Equal(EditorModel.ReloadMessage, editor.Refusal);
+        Assert.True(editor.CanReload);
+    }
+
+    [Fact]
+    public void ACommandOfTwoLinesFromATextBoxIsSavedWithPlainLineEnds()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = new Reminder("abcd0001", "Before", clock.Now.Plus(600), clock.Now, "user")
+            { Action = ReminderAction.Command, Command = "old", Cwd = folder.Path, LateRules = [new LateRule(3600, LateRule.Kind.Command, "late")] };
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = [r]);
+        using var store = new ModelFakes().Store(file, clock, home: folder.Path);
+        var editor = new EditorModel(store, new(r.Id));
+        editor.Update(x => x with { Command = "one\r\ntwo" });
+        editor.ChangeRule(0, rule => new LateRule(rule.After, rule.Then, "three\r\nfour"));
+        Assert.True(editor.Save(), editor.Refusal);
+        var saved = Assert.Single(file.Load().Reminders);
+        Assert.Equal(("one\ntwo", "three\nfour"), (saved.Command, saved.LateRules[0].Text));
+
+        editor = new EditorModel(store, new(r.Id));
+        editor.Update(x => x with { Command = "one\rtwo" });
+        Assert.False(editor.Save());
+    }
+
+    [Fact]
+    public async Task ExitAsksOnlyWhenSomethingWouldBeLost()
+    {
+        var clock = new Clock();
+        var r = new Reminder("abcd0001", "Nightly copy", clock.Now.Plus(600), clock.Now, "user")
+            { Action = ReminderAction.New, Prompt = "Go" };
+        var file = new ReminderStore(null);
+        file.Mutate(data => data.Reminders = [r]);
+        var fakes = new ModelFakes();
+        var release = new TaskCompletionSource<(string?, string)>();
+        fakes.OnLaunch = (_, _) => release.Task;
+        using var store = fakes.Store(file, clock);
+        store.Start();
+        Assert.Null(store.QuitWarning(unsavedEditor: false));
+        Assert.Equal("Quit Without Saving?", store.QuitWarning(unsavedEditor: true)?.Title);
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(r.Id));
+        Assert.Contains("“Nightly copy”", store.QuitWarning(unsavedEditor: false)?.Text);
+        Assert.EndsWith("not saved.", store.QuitWarning(unsavedEditor: true)?.Text);
+        release.SetResult((null, ""));
+        await run;
+        Assert.Null(store.QuitWarning(unsavedEditor: false));
+    }
+
     [Fact]
     public void EditorChangingActionKeepsAConcurrentWriteToAnUntouchedField()
     {

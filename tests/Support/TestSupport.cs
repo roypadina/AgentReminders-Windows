@@ -1,3 +1,5 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 
 namespace AgentReminders;
@@ -7,6 +9,41 @@ internal static class TestSupport
 {
     /// <summary>Whole seconds: survives ISO 8601 round trips.</summary>
     internal static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+
+    /// <summary>What an agent's sandbox does to the folder: reading works, writing and new files are denied. Until disposed.</summary>
+    internal static IDisposable NoWriting(string folder)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var files = Directory.GetFiles(folder);
+            foreach (var file in files) File.SetUnixFileMode(file, UnixFileMode.UserRead);
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            return new Undo(() =>
+            {
+                if (OperatingSystem.IsWindows()) return;
+                File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                foreach (var file in files) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            });
+        }
+        var info = new DirectoryInfo(folder);
+        var rule = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.Write,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Deny);
+        var rights = info.GetAccessControl();
+        rights.AddAccessRule(rule);
+        info.SetAccessControl(rights);
+        return new Undo(() =>
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            var now = info.GetAccessControl();
+            now.RemoveAccessRuleSpecific(rule);
+            info.SetAccessControl(now);
+        });
+    }
+
+    private sealed class Undo(Action action) : IDisposable
+    {
+        public void Dispose() => action();
+    }
 }
 
 /// <summary>Scripted HTTP: `handler` sees every request; `delay` keeps a request in flight.</summary>

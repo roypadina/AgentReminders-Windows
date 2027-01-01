@@ -12,6 +12,8 @@ internal sealed class ReminderStore
     internal string? Path { get; }
     internal string? Failure { get; private set; }
     internal string? Busy { get; private set; }
+    /// <summary>Why this program may not write to the reminders' folder. Reading still works, and trying again does not help.</summary>
+    internal string? Denied { get; private set; }
     internal bool Repaired { get; set; }
     internal string? RepairedName { get; private set; }
     internal string? RepairMessage => RepairedName is { } name
@@ -35,8 +37,9 @@ internal sealed class ReminderStore
             Busy = null;
             if (Path is null) return last with { };
             using var held = TakeLock();
-            if (held is null) return last with { };
-            if (Read(Path) is { } file)
+            // Every save replaces the whole file, so reading needs no lock when there is no right to take it.
+            if (held is null && Denied is null) return last with { };
+            if (Read(Path, repair && held is not null) is { } file)
             {
                 last = file;
                 return last with { };
@@ -61,8 +64,12 @@ internal sealed class ReminderStore
             }
 
             using var held = TakeLock();
-            if (held is null) return default;
-            if (Read(Path) is not { } loaded) return default;
+            if (held is null)
+            {
+                Busy ??= Denied;
+                return default;
+            }
+            if (Read(Path, repair) is not { } loaded) return default;
             last = loaded;
             var file = loaded with { };
             var value = body(file);
@@ -75,15 +82,21 @@ internal sealed class ReminderStore
 
     private IDisposable? TakeLock()
     {
+        Denied = null;
         try { return Files.Lock(System.IO.Path.Combine(Folder!, "reminders.lock"), lockWait); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException)
+        catch (UnauthorizedAccessException)
+        {
+            Denied = $"access denied: this program may not write to {Folder}; nothing was changed";
+            return null;
+        }
+        catch (Exception e) when (e is IOException or TimeoutException)
         {
             Busy = $"reminders.lock could not be acquired ({e.Message}); nothing was changed";
             return null;
         }
     }
 
-    private ReminderFile? Read(string path)
+    private ReminderFile? Read(string path, bool repair)
     {
         AppHome.Guard(path);
         byte[]? data;

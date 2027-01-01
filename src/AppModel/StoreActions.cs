@@ -2,7 +2,7 @@ namespace AgentReminders;
 
 internal sealed partial class Store
 {
-    internal string? ChangeRefusal => File.Failure ?? (File.Busy is null ? null : BusyMessage);
+    internal string? ChangeRefusal => File.Failure ?? (File.Busy is null ? null : File.Denied ?? BusyMessage);
 
     private bool Apply(IEnumerable<string> ids, string undo, Func<Reminder, Reminder> operation, Why? why = null,
         EndedBy who = EndedBy.You, IReadOnlyList<Reminder>? shown = null, ActionKind kind = ActionKind.None)

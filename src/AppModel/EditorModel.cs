@@ -78,8 +78,16 @@ internal sealed class EditorModel
 
     internal void Update(Func<Reminder, Reminder> edit)
     {
-        if (!ReadOnly && !Running) Draft = edit(Draft);
+        if (!ReadOnly && !Running) Draft = WithPlainLines(edit(Draft));
     }
+
+    // A text box on Windows ends lines with CR LF. A command keeps LF, as in the command line.
+    private static Reminder WithPlainLines(Reminder r) => r with
+    {
+        Command = CLI.NormalizeCommand(r.Command),
+        LateRules = r.LateRules.Select(rule => rule.Then == LateRule.Kind.Command
+            ? new LateRule(rule.After, rule.Then, CLI.NormalizeCommand(rule.Text)) : rule).ToValueList(),
+    };
 
     internal void Quick(Remind.Option option) => Update(r => r with { DueAt = option.Date(store.CurrentTime, store.Calendar) });
     internal static string QuickTitle(Remind.Option option) => option switch
@@ -203,11 +211,19 @@ internal sealed class EditorModel
             }
             Refusal = store.Save(id, current =>
             {
-                // Turning automatic runs on is a yes to what the editor showed, never to what was written meanwhile.
-                if (Draft.Auto && !opened.Auto && openedRecord is { } before &&
-                    (!Store.SameAction(before, current) || before.LateRules != current.LateRules))
-                    throw Reminder.Refusal.Invalid(ReloadMessage);
-                return Clean(Merge(opened, Draft, current, openedRecord), opened);
+                var merged = Merge(opened, Draft, current, openedRecord);
+                if (openedRecord is { } before)
+                {
+                    var newRules = before.LateRules != current.LateRules;
+                    // Two changes of the late rules: neither may replace the other unseen.
+                    if (newRules && Draft.LateRules != opened.LateRules ||
+                        // Turning automatic runs on is a yes to what the editor showed, never to what was written meanwhile.
+                        Draft.Auto && !opened.Auto && (newRules || before.Notes != current.Notes || !Store.SameAction(before, current)) ||
+                        // Turned on meanwhile by someone who has not seen this action.
+                        merged.Auto && !Draft.Auto && (merged.LateRules != current.LateRules || !Store.SameAction(merged, current)))
+                        throw Reminder.Refusal.Invalid(ReloadMessage);
+                }
+                return Clean(merged, opened);
             });
             return Refusal is null;
         }

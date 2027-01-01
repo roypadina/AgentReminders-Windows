@@ -131,6 +131,7 @@ internal static class Files
     /// <summary>
     /// Holds a lock file, for one read-change-write that several programs do. Released by Windows when the program dies.
     /// Throws <see cref="TimeoutException"/> after <paramref name="wait"/>: going on without the lock is never right.
+    /// Throws <see cref="UnauthorizedAccessException"/> at once when this program may not write to the folder.
     /// </summary>
     internal static IDisposable Lock(string path, TimeSpan wait) =>
         TryLock(path, wait) ?? throw new TimeoutException($"{Path.GetFileName(path)} is held by another program");
@@ -141,15 +142,35 @@ internal static class Files
         AppHome.Guard(path);
         MakeFolder(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var clock = Stopwatch.StartNew();
+        var checkedFolder = false;
         while (true)
         {
             try { return Private(path, FileMode.OpenOrCreate); }
             catch (Exception e) when (IsBusy(e))
             {
+                // No right to the folder (an agent's sandbox) will not pass; a file that is about to go will.
+                if (e is UnauthorizedAccessException && !checkedFolder)
+                {
+                    checkedFolder = true;
+                    if (!CanCreateIn(Path.GetDirectoryName(Path.GetFullPath(path))!)) throw;
+                }
                 if (clock.Elapsed >= wait) return null;
                 Thread.Sleep(5);
             }
         }
+    }
+
+    /// <summary>Asked with a new name, so that no other program's lock or delete can be the reason for a no.</summary>
+    private static bool CanCreateIn(string folder)
+    {
+        try
+        {
+            using var probe = new FileStream(Path.Combine(folder, $".{Guid.NewGuid():N}.tmp"),
+                new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.DeleteOnClose });
+            return true;
+        }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (IOException) { return true; }
     }
 
     /// <summary>A folder only this user can open. `%LOCALAPPDATA%` is one already, and what is inside takes its rights from it.</summary>

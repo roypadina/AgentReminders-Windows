@@ -96,6 +96,9 @@ internal static partial class CLI
     internal const string PhoneOffWarning = "Phone pushes are not set up in the Agent Reminders app: until the user adds an ntfy topic in Settings > Phone, nothing goes to the phone. Only the user can set it up.";
 
     private const string BusyMessage = "reminders.json is busy; nothing was changed, try again";
+    private const string DeniedAdvice = ". If you are an agent in a sandbox, do not try again and do not change the sandbox settings: ask the user for access to this folder, or for approval to run this command outside the sandbox";
+    internal static string NormalizeCommand(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
+    private static string Blocked(ReminderStore store) => store.Denied is { } denied ? denied + DeniedAdvice : BusyMessage;
 
     private sealed class Usage(string message) : Exception(message);
     internal sealed class Failure(string message) : Exception(message);
@@ -130,7 +133,7 @@ internal static partial class CLI
         catch (Exception e) { result = ("", $"agent-reminders: {e.GetType().Name}", 1); }
 
         if (store.Busy is not null)
-            return ("", "agent-reminders: " + BusyMessage, 1);
+            return ("", "agent-reminders: " + Blocked(store), 1);
         return store.Failure is { } problem ? ("", $"agent-reminders: {problem}", 1) : result;
     }
 
@@ -537,7 +540,7 @@ internal static partial class CLI
 
         private void CheckStore()
         {
-            if (store.Busy is not null) throw new Failure(BusyMessage);
+            if (store.Busy is not null) throw new Failure(Blocked(store));
             if (store.Failure is { } failure) throw new Failure(failure);
         }
 
@@ -742,8 +745,6 @@ internal static partial class CLI
         private static readonly UTF8Encoding Utf8 = new(false, true);
         private static readonly UnicodeEncoding Utf16LE = new(false, false, true);
         private static readonly UnicodeEncoding Utf16BE = new(true, false, true);
-
-        private static string NormalizeCommand(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
 
         /// <summary>Text bounded by the number of bytes it takes in UTF-8. Only commands normalize line endings.</summary>
         private string ReadText(Options o, string inline, string file, int maxBytes, string what, string size, bool command = false)

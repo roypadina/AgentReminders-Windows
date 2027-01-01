@@ -70,6 +70,7 @@ public sealed partial class VectorTests
         var output = S(expected, "output");
         var error = S(expected, "error");
         if (c.Machine) (output, error) = MachineWords(c.Name, output, error);
+        if (c.Name == "setup guide") output += "\n\n" + AgentSetup.CodexOnWindows;
         Assert.Equal(Json.Int(expected["status"]), result.Status);
         Assert.Equal(Expand(error, home), Normalize(result.Error));
         Assert.Equal(Expand(output, home, json: output.StartsWith('{') || output.StartsWith('[')), Normalize(result.Output));
@@ -385,7 +386,8 @@ public sealed partial class VectorTests
                     "markedSeen" => Changed(r.MarkedSeen(S(p, "by"), Json.AsText(p["note"]), now)),
                     "markedDone" => Changed(r.MarkedDone(S(p, "by"), Json.AsText(p["note"]), now)),
                     "reopened" => Changed(r.Reopened()),
-                    "launched" => Changed(r.Launched(Json.AsText(p["sessionID"]), now, B(p, "automatic"))),
+                    "launched" => Changed(r.Launched(Json.AsText(p["sessionID"]), now, B(p, "automatic"),
+                        p["beforeLaunch"] is JsonObject before ? Reminder.FromJson(before) : null)),
                     "edited" => Changed(r.Edited(row => row with
                     {
                         DueAt = Json.Object(p["patch"]).Read("dueAt", Json.IsoDate) ?? row.DueAt,

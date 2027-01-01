@@ -303,6 +303,51 @@ public sealed class StoreTests
     }
 
     [Fact]
+    public void AFolderItMayNotWriteToIsSaidAtOnceAndCanStillBeRead()
+    {
+        using var dir = new TestFolder();
+        var folder = dir.Folder("data");
+        var store = new ReminderStore(Path.Combine(folder, "reminders.json"));
+        Add(store, Sample());
+        (string Output, string Error, int Status) Run(params string[] args) =>
+            CLI.Run(args, store, dir.Env(), TestSupport.T0, currentDirectory: folder, calendar: TimeZoneInfo.Utc);
+        using (TestSupport.NoWriting(folder))
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var refused = Run("dismiss", Sample().Id);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(3), $"took {clock.Elapsed}");
+            Assert.Equal(1, refused.Status);
+            Assert.Contains("access denied", refused.Error, StringComparison.Ordinal);
+            Assert.Contains(folder, refused.Error, StringComparison.Ordinal);
+            Assert.Contains("ask the user", refused.Error, StringComparison.Ordinal);
+            Assert.DoesNotContain("busy", refused.Error, StringComparison.Ordinal);
+            var shown = Run("show", Sample().Id);
+            Assert.Equal((0, ""), (shown.Status, shown.Error));
+            Assert.Null(store.Failure);
+        }
+        Assert.Equal(0, Run("dismiss", Sample().Id).Status);
+        Assert.Null(store.Denied);
+    }
+
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    [Fact(Skip = "Only Windows says access denied for a short time", SkipUnless = nameof(IsWindows))]
+    public async Task AShortAccessDeniedOnTheLockIsTriedAgain()
+    {
+        using var dir = new TestFolder();
+        var path = dir.Write("", "reminders.lock");
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        var free = Task.Run(async () =>
+        {
+            await Task.Delay(300);
+            File.SetAttributes(path, FileAttributes.Normal);
+        }, TestContext.Current.CancellationToken);
+        using var held = Files.TryLock(path, TimeSpan.FromSeconds(10));
+        Assert.NotNull(held);
+        await free;
+    }
+
+    [Fact]
     public void SaveFailureIsBusyAndRetryWorks()
     {
         using var dir = new TestFolder();

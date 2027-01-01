@@ -95,12 +95,23 @@ internal sealed partial class Store : IDisposable
     internal EditorRequest? Editing { get; private set; }
     internal DateTimeOffset? PausedUntil { get; private set; }
     internal bool IsPaused => PausedUntil > Now;
-    internal string? FileProblem => File.Failure ?? (busyMisses >= 3 ? BusyMessage + "." : null);
+    internal string? FileProblem => File.Failure ?? (busyMisses >= 3 ? (File.Denied ?? BusyMessage) + "." : null);
     internal bool ChangesOff => File.Failure is not null;
     internal Task AutomaticDrain { get; private set; } = Task.CompletedTask;
     internal string? BusyWith => pendingResults.Count != 0 ? "a run result is waiting to be saved"
         : automaticQueue.Count != 0 ? "an automatic run is starting"
         : commandRuns.Count != 0 ? "a command is running" : launching.Count != 0 ? "a session is starting" : null;
+    /// <summary>What Exit asks first. Null: nothing would be lost.</summary>
+    internal (string Title, string Text)? QuitWarning(bool unsavedEditor)
+    {
+        const string unsaved = "The reminder in the editor has changes that are not saved.";
+        if (AppMode != Mode.App) return null;
+        if (BusyWith is null) return unsavedEditor ? ("Quit Without Saving?", unsaved) : null;
+        var titles = Reminders.Where(r => launching.Contains(r.Id) || RunningAutomatically(r.Id)).Select(r => $"“{r.Title}”").ToArray();
+        return ("Quit While a Reminder Runs?", (titles.Length == 0 ? "" : $"Not finished: {string.Join(", ", titles)}. ") +
+            "Quitting stops a running command and loses its result, and what still waits for its turn will not run by itself." +
+            (unsavedEditor ? " " + unsaved : ""));
+    }
     internal string? CopiedForAgent { get; private set; }
     internal CopyFeedback? Feedback { get; private set; }
     internal string? UndoLine { get; private set; }

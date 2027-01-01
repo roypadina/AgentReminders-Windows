@@ -42,6 +42,23 @@ public sealed class MainWindowPictures
     }
 
     [Fact]
+    public async Task QuitQuestions()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            foreach (var (name, title, text) in new[]
+            {
+                ("quit-unsaved", "Quit Without Saving?", "The reminder in the editor has changes that are not saved."),
+                ("quit-running", "Quit While a Reminder Runs?", "Not finished: “Back up the notes folder”. Quitting stops a running command and loses its result, and what still waits for its turn will not run by itself. The reminder in the editor has changes that are not saved."),
+            })
+                WpfHost.Save(name, () => QuitQuestion.Page(title, text, new PDButton("Cancel", () => { }, "Keep Agent Reminders open (Esc)"),
+                    new PDButton("Quit Anyway", () => { }, "Quit Agent Reminders now", PDButtonKind.Danger)), 460, 250);
+            return Task.CompletedTask;
+        });
+    }
+
+    [Fact]
     public async Task EditorSheets()
     {
         if (!OperatingSystem.IsWindows()) return;

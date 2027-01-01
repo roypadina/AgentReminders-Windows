@@ -19,7 +19,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     private StatusItem? tray;
     private KitParts? kit;
     private PDWindow? welcome, about, agentGuide;
-    private bool ready, testStartup, watchingPower, wasLocked;
+    private bool ready, asking, testStartup, watchingPower, wasLocked;
     private int shownReveals;
     private Guid? shownEdit;
     private SignInStart? signIn;
@@ -119,7 +119,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     internal void Receive(string text)
     {
         if (IsEnding) return;
-        if (text == Program.Quit) { Quit(); return; }
+        if (text == Program.Quit) { End(); return; }
         if (text == Program.Background) return;
         if (!ready) { early.Add(text); return; }
         if (text == Program.InstallUpdate) { _ = kit!.InstallUpdate(); return; }
@@ -164,6 +164,20 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     }
 
     public void Quit()
+    {
+        if (IsEnding || asking) return;
+        if (store?.QuitWarning(HasUnsavedEditor) is { } warning)
+        {
+            BeforeWindow();
+            asking = true;
+            try { if (!QuitQuestion.Ask(app, warning)) return; }
+            finally { asking = false; }
+        }
+        End();
+    }
+
+    /// <summary>Without a question: setup, an update, or the user's own yes.</summary>
+    internal void End()
     {
         if (IsEnding) return;
         try { Stop(); }

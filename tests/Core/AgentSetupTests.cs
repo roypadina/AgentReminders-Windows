@@ -9,7 +9,8 @@ public sealed class AgentSetupTests : IDisposable
     [Fact]
     public void GuideMatchesDocs()
     {
-        Assert.Equal(File.ReadAllText(RepoPaths.Mac("docs", "agent-usage.md")).Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\r', '\n'), AgentSetup.Guide);
+        Assert.Equal(File.ReadAllText(RepoPaths.Mac("docs", "agent-usage.md")).Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd('\r', '\n')
+            + "\n\n" + AgentSetup.CodexOnWindows, AgentSetup.Guide);
         Assert.StartsWith("---\nname: agent-reminders\n", AgentSetup.Skill);
         Assert.EndsWith("\n---\n\n" + AgentSetup.Guide + "\n", AgentSetup.Skill);
         Assert.Contains(AgentSetup.CliPath, AgentSetup.Prompt);
