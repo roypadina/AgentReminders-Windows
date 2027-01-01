@@ -23,7 +23,7 @@ internal static class SettingsPages
         {
             Launcher.Custom => "Runs your custom command. {script} is the launch command and must be there; {cwd}, {title} and {prompt_file} are optional. Each is inserted already quoted.",
             Launcher.Vscode => "Opens the reminder's folder in VS Code, then the session in the Claude Code extension with the prompt filled in: press Enter to send it. Codex reminders can't open here, reminders set to run automatically wait for your click, and the Claude command below isn't used.",
-            _ => "Resume opens the session in a new window even if it is open elsewhere.",
+            _ => "Resume opens a new window. When the session is still open elsewhere, the agent decides whether a second window may use it; if not, the reminder says why.",
         };
         var focus = selected switch
         {

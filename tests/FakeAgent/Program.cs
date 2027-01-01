@@ -25,6 +25,10 @@ if (args is ["agent-run", var id])
     return 0;
 }
 
+// The real helper in this console, for what only a console shows.
+if (args is ["real-agent-run", var real]) return AgentReminders.AgentRun.Run(real, shell: false, folder, AgentReminders.Paths.Environment);
+
+if (Environment.GetEnvironmentVariable("FAKE_AGENT_SAYS") is { } says) Console.Error.WriteLine(says);
 var variables = Environment.GetEnvironmentVariables().Keys.Cast<string>().Order(StringComparer.Ordinal);
 var record = new JsonObject
 {

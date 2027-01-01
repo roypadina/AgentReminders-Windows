@@ -100,6 +100,19 @@ public sealed class TerminalLauncherTests : IDisposable
     }
 
     [Fact]
+    public async Task TheAgentsLastWordsAreOnTheCard()
+    {
+        var plan = Plan(Launcher.Powershell);
+        var pending = Terminal(timeout: 5000).Launch(plan);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!File.Exists(AgentRun.RecordPath(Runs, plan.RunID)) && clock.Elapsed < TimeSpan.FromSeconds(3)) await Task.Delay(20);
+        Files.Write(AgentRun.WordsPath(Runs, plan.RunID), "The session is open elsewhere.\n"u8);
+        Files.Claim(AgentRun.StartedPath(Runs, plan.RunID));
+        Files.Write(AgentRun.ExitPath(Runs, plan.RunID), "1 0\n"u8);
+        Assert.Equal("The agent ended at once (status 1): The session is open elsewhere.", (await pending).Error);
+    }
+
+    [Fact]
     public async Task AFailedAgentStartIsReportedFromItsErrorFile()
     {
         var plan = Plan(Launcher.Powershell) with { Command = [test["not-installed.exe"]] };
@@ -196,6 +209,7 @@ public sealed class TerminalLauncherTests : IDisposable
         File.Copy(AgentRunTests.FakeAgent, Path.Combine(destination, name));
         foreach (var suffix in new[] { ".dll", ".deps.json", ".runtimeconfig.json" })
             File.Copy(Path.Combine(AppContext.BaseDirectory, "claude" + suffix), Path.Combine(destination, "claude" + suffix));
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "AgentReminders.Core.dll"), Path.Combine(destination, "AgentReminders.Core.dll"));
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(destination, name), File.GetUnixFileMode(AgentRunTests.FakeAgent));
     }
 

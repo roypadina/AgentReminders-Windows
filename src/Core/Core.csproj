@@ -12,6 +12,7 @@
     <InternalsVisibleTo Include="AgentReminders.AppModel" />
     <InternalsVisibleTo Include="AgentReminders.TestSupport" />
     <InternalsVisibleTo Include="AgentReminders.Core.Tests" />
+    <InternalsVisibleTo Include="claude" />
     <InternalsVisibleTo Include="AgentReminders.AppModel.Tests" />
     <InternalsVisibleTo Include="AgentReminders.Windows.Tests" />
   </ItemGroup>

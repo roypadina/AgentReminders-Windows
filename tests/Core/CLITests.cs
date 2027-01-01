@@ -240,6 +240,9 @@ public sealed partial class CLITests : IDisposable
     {
         string[] start = ["add", "--title", "x", "--in", "1h", "--resume-self", "--prompt", "Go"];
         Assert.Equal("agent-reminders: --resume-self works only inside Claude Code; pass --resume <session-id> (see agent-reminders --help)", Run(start).Error);
+        env["CODEX_THREAD_ID"] = "example-thread-1";
+        Assert.Contains("pass --resume example-thread-1 --agent codex", Run([.. start, "--session-name", "sample", "--subject", "Sample work"]).Error);
+        env.Remove("CODEX_THREAD_ID");
         InSession();
         Assert.Equal(1, Run(start).Status);
         Transcript(summary: true);

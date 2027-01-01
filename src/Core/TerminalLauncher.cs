@@ -15,7 +15,7 @@ internal interface ILauncher
 internal sealed class TerminalLauncher(string runsDir, string? program = null) : ILauncher
 {
     private static readonly TimeSpan Keep = TimeSpan.FromDays(7);
-    private static readonly TimeSpan StartupWindow = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan StartupWindow = TimeSpan.FromSeconds(2);
     internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(15);
     internal Func<IReadOnlyDictionary<string, string>> UserEnvironment { get; init; } = AgentRun.UserEnvironment;
 
@@ -133,7 +133,9 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         {
             if (Exit(id) is { } exit)
                 return exit.Status != 0 && exit.Seconds < StartupWindow.TotalSeconds
-                    ? $"The agent exited with status {exit.Status}. Check the terminal for details." : null;
+                    ? Files.Read(AgentRun.WordsPath(runsDir, id)) is { } words
+                        ? $"The agent ended at once (status {exit.Status}): {Encoding.UTF8.GetString(words).TrimEnd()}"
+                        : $"The agent exited with status {exit.Status}. Check the terminal for details." : null;
             if (clock.Elapsed >= StartupWindow) return null;
             await Task.Delay(50);
         }

@@ -21,6 +21,7 @@ internal static class AgentRun
     internal static string StartedPath(string runsDir, string id) => Path.Combine(runsDir, id + ".started");
     internal static string ExitPath(string runsDir, string id) => Path.Combine(runsDir, id + ".exit");
     internal static string ErrorPath(string runsDir, string id) => Path.Combine(runsDir, id + ".error");
+    internal static string WordsPath(string runsDir, string id) => Path.Combine(runsDir, id + ".words");
     internal static string LockPath(string runsDir, string id) => Path.Combine(runsDir, id + ".lock");
 
     internal static string Program => Environment.ProcessPath is { } self && Path.GetFileNameWithoutExtension(self).Equals("agent-reminders", StringComparison.OrdinalIgnoreCase)
@@ -53,6 +54,7 @@ internal static class AgentRun
         var end = new End(ExitPath(runsDir, id));
         Process? agent = null;
         Signals? signals = null;
+        int? row = null;
         try
         {
             // The launcher takes this same lock before cancelling. An expired run cannot start in a late terminal window.
@@ -70,6 +72,7 @@ internal static class AgentRun
                 plan = plan with { Command = AgentProgram.Find(plan.Command, env, plan.Cwd) };
                 var child = StartedProgram.Info(plan.Line(prompt), plan.Cwd, env);
                 if (plan.ConfigDir is { } config) child.Environment["CLAUDE_CONFIG_DIR"] = LaunchPlanner.Directory(config, Paths.Home(env));
+                row = LastWords.Row();
                 agent = Process.Start(child)!;
                 end.Started();
                 Files.Claim(StartedPath(runsDir, id));
@@ -105,6 +108,8 @@ internal static class AgentRun
                 {
                     agent.WaitForExit();
                     var status = agent.ExitCode;
+                    // Before the end is written: the card is made from both.
+                    if (status != 0 && end.Early && LastWords.Since(row) is { } words) Save(WordsPath(runsDir, id), words);
                     end.Write(status);
                     if (status == NotStarted) WriteError(runsDir, id, "Agent Reminders: the agent exited with status 127. Check the terminal for details.");
                 }
@@ -124,9 +129,11 @@ internal static class AgentRun
         return end.Code;
     }
 
-    private static void WriteError(string runsDir, string id, string message)
+    private static void WriteError(string runsDir, string id, string message) => Save(ErrorPath(runsDir, id), message);
+
+    private static void Save(string path, string text)
     {
-        try { Files.Write(ErrorPath(runsDir, id), Encoding.UTF8.GetBytes(message + "\n")); }
+        try { Files.Write(path, Encoding.UTF8.GetBytes(text + "\n")); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
@@ -174,6 +181,7 @@ internal static class AgentRun
         private long began = Stopwatch.GetTimestamp();
         private bool written;
         internal int Code { get; private set; }
+        internal bool Early { get { lock (gate) return Stopwatch.GetElapsedTime(began) < TerminalLauncher.StartupWindow; } }
 
         internal void Started()
         {

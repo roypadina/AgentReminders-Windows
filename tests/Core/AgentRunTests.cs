@@ -42,6 +42,35 @@ public sealed class AgentRunTests : IDisposable
             || x.Equals("GH_TOKEN", StringComparison.OrdinalIgnoreCase) || x.Equals("credentials_example", StringComparison.OrdinalIgnoreCase));
     }
 
+    public static bool IsWindows => OperatingSystem.IsWindows();
+
+    [Fact(Skip = "Only a Windows console can be read back", SkipUnless = nameof(IsWindows))]
+    public void AnAgentThatEndsAtOnceLeavesItsLastWords()
+    {
+        var plan = Write();
+        var said = "This session is still open in another window. " + string.Concat(Enumerable.Repeat("Close it there first. ", 6)).TrimEnd();
+        var env = Env();
+        (env["FAKE_CLAUDE"], env["FAKE_AGENT_SAYS"], env["SystemRoot"]) = (Runs, "\u250C\u2500 first line\n\n" + said, Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        using var console = StartedProgram.Start([FakeAgent, "real-agent-run", plan.RunID], Runs, env, keep: true);
+        Assert.True(console.Wait(TimeSpan.FromSeconds(30)));
+        Assert.Equal(7, console.ExitCode);
+        var words = File.ReadAllText(AgentRun.WordsPath(Runs, plan.RunID));
+        Assert.EndsWith(said + "\n", words);
+    }
+
+    [Fact]
+    public void LastWordsAreShortPlainAndWhole()
+    {
+        string Row(string text) => text.PadRight(20);
+        Assert.Null(LastWords.Of([Row(""), Row("  ")], 20));
+        Assert.Equal("one two three", LastWords.Of([Row("zero"), Row("one"), Row(""), Row("\u2502 two \u2502"), Row("three"), Row("")], 20));
+        Assert.Equal("a line that is longer than the console", LastWords.Of(["a line that is longe", Row("r than the console")], 20));
+        Assert.Equal("red text", LastWords.Of([Row("\u001bred \u202Etext")], 20));
+        var endless = LastWords.Of([new string('x', 500)], 500)!;
+        Assert.Equal((241, '…'), (endless.Length, endless[^1]));
+        Assert.Equal("short", LastWords.Of([Row(""), new string('x', 239), "short"], 300));
+    }
+
     [Fact]
     public void ASecondCallStartsNothing()
     {

@@ -46,6 +46,30 @@ public sealed class AgentSetupTests : IDisposable
     }
 
     [Fact]
+    public void RemovingTheCodexNoteLeavesNoEmptyFile()
+    {
+        var home = test.Folder("codex");
+        AgentSetup.InstallCodex(home);
+        AgentSetup.UninstallCodex(home);
+        Assert.False(File.Exists(AgentSetup.AgentsFile(home)));
+        test.Write("My own rule\n", "codex", "AGENTS.md");
+        AgentSetup.InstallCodex(home);
+        AgentSetup.UninstallCodex(home);
+        Assert.Equal("My own rule\n", test.Text("codex", "AGENTS.md"));
+    }
+
+    [Fact(Skip = "Symbolic links require Windows Developer Mode", SkipWhen = nameof(IsWindows), SkipType = typeof(AgentSetupTests))]
+    public void RemovingALinkedSkillFolderKeepsItsTarget()
+    {
+        var config = test.Folder("claude", "skills");
+        var mine = test.Write("mine", "own", "SKILL.md");
+        Directory.CreateSymbolicLink(Path.Combine(config, "agent-reminders"), Path.GetDirectoryName(mine)!);
+        AgentSetup.UninstallClaude(test["claude"]);
+        Assert.Equal("mine", File.ReadAllText(mine));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(config));
+    }
+
+    [Fact]
     public void RemovingClaudeSkillKeepsOtherFilesInItsFolder()
     {
         var config = test.Folder("claude");

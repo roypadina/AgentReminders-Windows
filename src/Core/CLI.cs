@@ -610,7 +610,8 @@ internal static partial class CLI
             switch (action)
             {
                 case "resume-self":
-                    var own = SelfSession ?? throw new Usage("--resume-self works only inside Claude Code; pass --resume <session-id>");
+                    var own = SelfSession ?? throw new Usage("--resume-self works only inside Claude Code; pass --resume " +
+                        (AgentSession is { Kind: AgentKind.Codex, Id: var thread } ? $"{thread} --agent codex to come back to this Codex session" : "<session-id>"));
                     if ((o.Value("agent") ?? "claude") != "claude")
                         throw new Usage("--resume-self resumes this Claude Code session; it takes no --agent codex");
                     CheckSession(own);
@@ -870,13 +871,29 @@ internal static class AppPresence
     internal static string Name(string folder)
     {
         var key = Paths.Key(AppHome.Resolved(folder));
-        return @"Local\AgentReminders-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+        return "AgentReminders-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
     }
 
     internal static bool Running(string folder)
     {
-        if (!OperatingSystem.IsWindows() || !Mutex.TryOpenExisting(Name(folder), out var mutex)) return false;
-        mutex.Dispose();
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            if (!Mutex.TryOpenExisting(Shared(folder), out var mutex)) return false;
+            mutex.Dispose();
+        }
+        catch (UnauthorizedAccessException) { }  // It is there, but a sandbox may not open it.
         return true;
+    }
+
+    /// <summary>For every Windows session of this user: a command can come from another one (ssh, a service).</summary>
+    internal static string Shared(string folder) => @"Global\" + Name(folder);
+
+    /// <summary>Held while the app runs. Null: another session's copy holds it, and this one has no right to it.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static Mutex? Show(string folder)
+    {
+        try { return new Mutex(false, Shared(folder)); }
+        catch (UnauthorizedAccessException) { return null; }
     }
 }

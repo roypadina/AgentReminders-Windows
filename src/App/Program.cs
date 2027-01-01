@@ -18,11 +18,10 @@ internal static class Program
             var name = AppPresence.Name(AppHome.Folder);
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var host = new AppHost(app, first);
-            // SingleInstance supplies the user and Local namespace. The CLI also needs the exact presence name.
-            using var claim = SingleInstance.Claim(name[@"Local\".Length..], first,
+            using var claim = SingleInstance.Claim(name, first,
                 message => app.Dispatcher.BeginInvoke(() => host.Receive(message)));
             if (claim is null || first == Quit) return 0;
-            using var presence = new Mutex(false, name);
+            using var presence = AppPresence.Show(AppHome.Folder);
             host.Ending = claim.StopTaking;
             app.Startup += (_, _) => host.Start();
             try { return app.Run(); }
