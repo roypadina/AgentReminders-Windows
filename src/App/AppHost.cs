@@ -37,7 +37,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         try
         {
             AppLook.Start(app);
-            popups = Parts.Popups();
+            popups = new Popups();
             var environment = Paths.Environment;
             var isOwnCopy = CleanUp.IsOwnCopy;
             store = Store.Create(environment, (file, mode, foreign) =>

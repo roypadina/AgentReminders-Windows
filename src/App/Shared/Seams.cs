@@ -32,23 +32,6 @@ internal interface IHostActions
     (string Path, bool OnPath) CommandLine { get; }
 }
 
-/// <summary>The two parts other folders bring. Until they do, nothing shows.</summary>
-internal static class Parts
-{
-    /// <summary>The store is made with its notifications, so they get it a moment later through `Attach`.</summary>
-    internal static Func<IPopups> Popups { get; set; } = () => new NoPopups();
-
-    private sealed class NoPopups : IPopups
-    {
-        public void Attach(Store store) { }
-        public void Show(PopupView view) { }
-        public void End(Guid id, EndedBy who, Why why) { }
-        public void Sound() { }
-        public void Announce(string text) { }
-        public void CloseAll() { }
-    }
-}
-
 /// <summary>The pop-up window: draws what AppModel decided and tells it about pointer, menu and clicks.</summary>
 internal interface IPopups : INotifications
 {
