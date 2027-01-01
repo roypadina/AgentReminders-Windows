@@ -120,9 +120,6 @@ internal sealed partial class Store
                     catch (Exception error) when (PreferenceProblem(error)) { }
                 });
                 (status, warning) = (ran.Status, ran.OutputWarning);
-                // Started early and still running at its own time: it is that time's run, and --times counts it there.
-                if (start < notice.FireAt && clock.Now >= notice.FireAt)
-                    start = notice.FireAt; // the output keeps its name: CommandRunner.FindLog
                 failure = ran.TimedOut ? "The command did not finish within 10 minutes and was stopped" :
                     ran.Status == 0 ? null : FormattableString.Invariant($"The command exited with status {ran.Status}");
             }
@@ -198,7 +195,7 @@ internal sealed partial class Store
                 after = current.RanCommand(exit, start, end.WholeSecond(), beforeLaunch: notice);
             else if (failure is null && stillScheduled)
                 after = current.Launched(session, end.WholeSecond(), automatic, beforeLaunch: notice);
-            // The same for the schedule: that was its run, also when it failed.
+            // Started early and still running when it came due: that was its run, also when it failed.
             if (after.NeedsHandling(end)) after = after with { HandledAt = after.FireAt };
             list[i] = outcome = after;
             marks = global::AgentReminders.Reminder.AgentMarks(Reminders, [after], clock.Now);

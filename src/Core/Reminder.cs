@@ -38,6 +38,8 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal DateTimeOffset? HandledAt { get; init; }
     internal ValueList<LateRule> LateRules { get; init; } = [];
     internal DateTimeOffset? LastRunAt { get; init; }
+    /// <summary>Set when the last run started early, was still running at this planned time and failed: it was that time's run.</summary>
+    internal DateTimeOffset? LastRunFor { get; init; }
     internal long? ExitStatus { get; init; }
     internal bool? Push { get; init; }
     // The creating session's details and agent marks are for display only.
@@ -86,6 +88,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
             HandledAt = o.Read("handledAt", Json.IsoDate),
             LateRules = o.Read("lateRules", x => Json.List(x, AgentReminders.LateRule.FromJson)) ?? [],
             LastRunAt = o.Read("lastRunAt", Json.IsoDate),
+            LastRunFor = o.Read("lastRunFor", Json.IsoDate),
             ExitStatus = o.Read("exitStatus", Json.Long),
             Push = o.Read("push", Json.Flag),
             // A bad display-only value or repeat is dropped without dropping the reminder.
@@ -109,7 +112,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         ("agent", Agent.Raw()), ("sessionID", SessionID), ("cwd", Cwd), ("prompt", Prompt), ("closeWhenDone", CloseWhenDone),
         ("createdAt", CreatedAt.Iso()), ("createdBy", CreatedBy), ("launchedAt", LaunchedAt?.Iso()), ("launchedSessionID", LaunchedSessionID),
         ("configDir", ConfigDir), ("command", Command), ("auto", Auto), ("handledAt", HandledAt?.Iso()),
-        ("lateRules", Json.Array(LateRules.Select(x => x.ToJson()))), ("lastRunAt", LastRunAt?.Iso()), ("exitStatus", ExitStatus),
+        ("lateRules", Json.Array(LateRules.Select(x => x.ToJson()))), ("lastRunAt", LastRunAt?.Iso()), ("lastRunFor", LastRunFor?.Iso()), ("exitStatus", ExitStatus),
         ("push", Push), ("sessionName", SessionName), ("subject", Subject), ("originSessionID", OriginSessionID),
         ("originCwd", OriginCwd), ("originAgent", OriginAgent?.Raw()), ("automaticRunAt", AutomaticRunAt?.Iso()),
         ("seenAt", SeenAt?.Iso()), ("agentDoneAt", AgentDoneAt?.Iso()), ("agentBy", AgentBy), ("agentNote", AgentNote),
@@ -290,7 +293,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal Reminder RanCommand(int status, DateTimeOffset startedAt, DateTimeOffset now, Reminder? beforeLaunch = null)
     {
         var r = status == 0 && Status == ReminderStatus.Scheduled ? Launched(null, now, beforeLaunch: beforeLaunch) : this;
-        return r with { LastRunAt = startedAt, ExitStatus = status };
+        return r with { LastRunAt = startedAt, ExitStatus = status, LastRunFor = status != 0 && startedAt < FireAt && now >= FireAt ? FireAt : null };
     }
 
     internal static string? LogName(string id, DateTimeOffset at) =>
@@ -370,7 +373,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         var latest = Repeating?.Latest(DueAt, now, calendar);
         if (!(latest > FireAt)) return this;
         var series = Repeating!;
-        if (LastRunAt >= DueAt)
+        if (LastRunAt >= DueAt || LastRunFor >= DueAt)
         {
             if (series.Left <= 0) return this with { Repeating = null };
             series = series with { Left = series.Left - 1 };
@@ -453,7 +456,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     {
         var r = this;
         if (current.HandledAt is { } handled && (HandledAt is null || HandledAt < handled)) r = r with { HandledAt = handled };
-        if (current.LastRunAt is { } ran && (LastRunAt is null || LastRunAt < ran)) r = r with { LastRunAt = ran, ExitStatus = current.ExitStatus };
+        if (current.LastRunAt is { } ran && (LastRunAt is null || LastRunAt < ran)) r = r with { LastRunAt = ran, LastRunFor = current.LastRunFor, ExitStatus = current.ExitStatus };
         var at = new[] { current.SeenAt, current.AgentDoneAt }.Max();
         var old = new[] { SeenAt, AgentDoneAt }.Max();
         if (at is not null && (old is null || old < at))

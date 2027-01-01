@@ -17,7 +17,7 @@ internal sealed class EditorModel
     // What the editor shows, without the app's own notes on it: coming due or an agent's mark is no change here.
     private static (Reminder, (ReminderAction, string, string)) Shown(Reminder r) => (r.ClearAgentMarks() with
     {
-        HandledAt = null, LastRunAt = null, ExitStatus = null, LaunchedAt = null, LaunchedSessionID = null, AutomaticRunAt = null,
+        HandledAt = null, LastRunAt = null, LastRunFor = null, ExitStatus = null, LaunchedAt = null, LaunchedSessionID = null, AutomaticRunAt = null,
     }, RunContent(r.Effective));
     internal Reminder Draft { get; private set; }
     private string? refusal;

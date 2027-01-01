@@ -154,7 +154,7 @@ internal sealed partial class Store
             {
                 Id = id, CreatedAt = Now.WholeSecond(), CreatedBy = "user", Status = ReminderStatus.Scheduled,
                 SnoozedUntil = null, ClosedAt = null, ClosedBy = "", LaunchedAt = null, LaunchedSessionID = null,
-                HandledAt = null, LastRunAt = null, ExitStatus = null,
+                HandledAt = null, LastRunAt = null, LastRunFor = null, ExitStatus = null,
             });
         });
         if (!saved || id is null) return null;
@@ -208,7 +208,7 @@ internal sealed partial class Store
     }
 
     internal string? OutputLog(Reminder r) => r.LastLogName is { } name && File.RunsDirectory is { } dir
-        ? AppMode == Mode.Fixture ? Path.Combine(dir, name) : CommandRunner.FindLog(dir, r) : null;
+        && (AppMode == Mode.Fixture || System.IO.File.Exists(Path.Combine(dir, name))) ? Path.Combine(dir, name) : null;
 
     internal void ShowOutput(string id)
     {

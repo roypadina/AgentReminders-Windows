@@ -385,9 +385,10 @@ public sealed class SchedulerReviewTests
             Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: left) };
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ARunStartedEarlyThatCrossesItsTimeIsThatTimesRun(bool repeats)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ARunStartedEarlyThatCrossesItsTimeIsThatTimesRun(bool repeats, bool slept)
     {
         using var folder = new TestFolder();
         var clock = new Clock();
@@ -395,25 +396,30 @@ public sealed class SchedulerReviewTests
         if (!repeats) r = r with { Repeating = null };
         var fakes = new ModelFakes();
         var release = new TaskCompletionSource<(int, bool)>();
+        var began = new TaskCompletionSource();
         var calls = 0;
         fakes.OnCommand = async (_, _, log) =>
         {
             calls++;
             Directory.CreateDirectory(Path.GetDirectoryName(log)!);
             File.WriteAllText(log, "output");
+            began.SetResult();
             return await release.Task;
         };
         using var store = fakes.Store(Seed(folder["reminders.json"], r), clock, prefs: On(), home: folder.Path);
         store.Start();
         var run = store.Run(r.Id)!;
-        clock.Now = r.DueAt.Plus(5);
-        store.Tick();
+        await began.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        clock.Now = r.DueAt.Plus(slept ? 1500 : 5);
+        if (!slept) store.Tick();
         release.SetResult((23, false));
         await run;
         store.Tick();
         await store.AutomaticDrain;
         Assert.Equal("output", File.ReadAllText(store.OutputLog(store.Reminder(r.Id)!)!));
-        clock.Now = r.DueAt.Plus(65);
+        Assert.Equal(r.DueAt.Plus(-10), store.Reminder(r.Id)!.LastRunAt);
+        Assert.Equal(r.DueAt, Reminder.FromJson(store.Reminder(r.Id)!.ToJson()).LastRunFor);
+        clock.Now = clock.Now.Plus(60);
         store.Tick();
         await store.AutomaticDrain;
         Assert.Equal(1, calls);
@@ -443,7 +449,6 @@ public sealed class SchedulerReviewTests
         using var reopened = new ModelFakes().Store(new(file.Path), clock, prefs: On(), home: folder.Path);
         Assert.Equal("output", File.ReadAllText(reopened.OutputLog(reopened.Reminder(r.Id)!)!));
         Assert.Equal(r.DueAt.Plus(50), reopened.Reminders[1].DueAt);
-        Assert.Null(CommandRunner.FindLog(folder["runs"], reopened.Reminder(r.Id)! with { LastRunAt = r.DueAt.Plus(700) }));
     }
 
     [Fact]
