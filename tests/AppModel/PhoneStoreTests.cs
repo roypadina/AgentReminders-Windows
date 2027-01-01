@@ -21,6 +21,76 @@ public sealed class PhoneStoreTests
     }
 
     [Fact]
+    public async Task PhoneSecretsFollowTheServerAcrossRestartIncludingLegacyFiles()
+    {
+        const string first = "https://first.example.test";
+        const string second = "https://second.example.test";
+        var clock = new Clock();
+        var transport = new ModelFakes();
+        var prefs = Prefs.Memory((LaunchSettings.Key.NtfyServer, first), (LaunchSettings.Key.NtfyTopic, "made-up"));
+        var secrets = new StoredSecrets();
+        secrets.Set(Store.TokenKey, "sample-token");
+        secrets.Set(Store.FallbackKey, "https://fallback.example.test/made-up");
+
+        using (var store = new Store(new(null), Store.Mode.App, false, prefs, clock, phone: transport, secrets: secrets))
+        {
+            Assert.True(await store.SendTestPush());
+            Assert.Equal("sample-token", transport.Pushes[^1].Token);
+            Assert.True(store.SetPreference(LaunchSettings.Key.NtfyServer, second));
+            Assert.Equal(first, store.PhoneSecretServer(Store.TokenKey));
+            Assert.Equal(first, store.PhoneSecretServer(Store.FallbackKey));
+            Assert.True(await store.SendTestPush());
+            Assert.Empty(transport.Pushes[^1].Token);
+            Assert.Empty(transport.Pushes[^1].FallbackURL);
+        }
+
+        using var reopened = new Store(new(null), Store.Mode.App, false, prefs, clock, phone: transport, secrets: secrets);
+        Assert.True(await reopened.SendTestPush());
+        Assert.Empty(transport.Pushes[^1].Token);
+        Assert.Empty(transport.Pushes[^1].FallbackURL);
+        Assert.True(reopened.SetPreference(LaunchSettings.Key.NtfyServer, first));
+        Assert.True(await reopened.SendTestPush());
+        Assert.Equal("sample-token", transport.Pushes[^1].Token);
+        Assert.Equal("https://fallback.example.test/made-up", transport.Pushes[^1].FallbackURL);
+        Assert.True(reopened.SetPhoneSecret(Store.TokenKey, "updated-token"));
+        Assert.Equal("updated-token", reopened.NtfyToken);
+    }
+
+    [Fact]
+    public async Task ServerChangeWaitsForLegacySecretToBePinned()
+    {
+        const string first = "https://first.example.test";
+        const string second = "https://second.example.test";
+        var prefs = Prefs.Memory((LaunchSettings.Key.NtfyServer, first), (LaunchSettings.Key.NtfyTopic, "made-up"));
+        var secrets = new StoredSecrets();
+        secrets.Set(Store.TokenKey, "legacy-sample-token");
+        secrets.RejectWrites = true;
+        var transport = new ModelFakes();
+        using var store = new Store(new(null), Store.Mode.App, false, prefs, new Clock(), phone: transport, secrets: secrets);
+        Assert.False(store.SetPreference(LaunchSettings.Key.NtfyServer, second));
+        Assert.Equal(first, store.Settings.NtfyServer);
+        Assert.True(await store.SendTestPush());
+        Assert.Equal("legacy-sample-token", transport.Pushes[^1].Token);
+        secrets.RejectWrites = false;
+        Assert.True(store.SetPreference(LaunchSettings.Key.NtfyServer, second));
+        Assert.True(await store.SendTestPush());
+        Assert.Empty(transport.Pushes[^1].Token);
+    }
+
+    private sealed class StoredSecrets : ISecretStore
+    {
+        private readonly Dictionary<string, string> values = [];
+        internal bool RejectWrites { get; set; }
+        public string Get(string name) => values.GetValueOrDefault(name, "");
+        public bool Set(string name, string value)
+        {
+            if (RejectWrites) return false;
+            values[name] = value;
+            return true;
+        }
+    }
+
+    [Fact]
     public void DuplicateDropsHandlingAndLastRun()
     {
         var clock = new Clock();

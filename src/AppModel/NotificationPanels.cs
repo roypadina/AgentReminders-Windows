@@ -161,7 +161,7 @@ internal sealed class NotificationPanels(Store store, INotifications output)
             case ActionKind.Done: return store.Close([r.Id], ReminderStatus.Done);
             case ActionKind.Snooze: return store.Snooze([r.Id], option ?? store.DefaultSnooze);
             case ActionKind.Details: store.Reveal(r.Id); return true;
-            case ActionKind.CopyForAgent: return store.CopyForAgent(r.Id, Store.CopyFeedback.Popup);
+            case ActionKind.CopyForAgent: return await store.CopyForAgent(r.Id, Store.CopyFeedback.Popup);
             case ActionKind.Output: store.ShowOutput(r.Id); return true;
             default: return false;
         }

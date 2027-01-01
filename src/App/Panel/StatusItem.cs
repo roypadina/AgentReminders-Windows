@@ -80,7 +80,8 @@ internal sealed class StatusItem : IDisposable
         var rendered = new List<PDMenuEntry?>();
         foreach (var entry in entries)
         {
-            if (entry.Alternate && !shift || shift && entry.Kind == ActionKind.Guide) continue;
+            if (entry.Alternate && !shift || shift && entry.Kind == ActionKind.Guide ||
+                entry.Kind == ActionKind.WhatsNew && entry.Alternate && GuidePages.News.Count == 0) continue;
             if (shift && entry.Kind == ActionKind.Report)
             {
                 rendered.Add(new("Show Feedback Prompt Now", () => { ClosePanel(); kit.PreviewFeedback(); }));
@@ -102,6 +103,11 @@ internal sealed class StatusItem : IDisposable
             entry.Gesture ?? (entry.Symbol == "New" ? "New" : ""), entry.Symbol is { } glyph and not "New" ? AppLook.Glyph(glyph) : null,
             Enabled: entry.Enabled, Items: entry.Children?.Select(child => Render(child, invoke)).ToArray());
 
+    private async Task Copy(string id)
+    {
+        if (!await store.CopyForAgent(id)) store.Panels.ShowNote("Couldn’t Copy", Store.ClipboardBusy);
+    }
+
     private void Invoke(MenuEntry entry)
     {
         if (!entry.Enabled) return;
@@ -116,7 +122,7 @@ internal sealed class StatusItem : IDisposable
                 case ActionKind.Done: store.Close([id], ReminderStatus.Done, offerUndo: true); break;
                 case ActionKind.Dismiss: store.Close([id], ReminderStatus.Dismissed, offerUndo: true); break;
                 case ActionKind.Snooze: store.Snooze([id], entry.Option ?? store.DefaultSnooze); break;
-                case ActionKind.CopyForAgent: store.CopyForAgent(id); break;
+                case ActionKind.CopyForAgent: _ = Copy(id); break;
                 case ActionKind.Details: store.Reveal(id); break;
                 case ActionKind.Edit: store.Edit(id); break;
             }

@@ -36,6 +36,34 @@ public sealed class SettingsTests
     }
 
     [Fact]
+    public async Task PhoneTestDropsOldAnswersAfterDestinationOrTokenChanges()
+    {
+        var clock = new Clock();
+        var phone = new DelayedPhone();
+        using var store = new Store(new(null), Store.Mode.App, false,
+            Prefs.Memory((LaunchSettings.Key.NtfyTopic, "first")), clock, phone: phone);
+        var model = new PhoneSettingsModel(store);
+        var first = model.SendTest();
+        Assert.True(store.SetPreference(LaunchSettings.Key.NtfyTopic, "second"));
+        Assert.True(store.SetPreference(LaunchSettings.Key.NtfyTopic, "first"));
+        Assert.False(model.TestButton.Busy);
+        phone.Reply.SetResult(true);
+        Assert.False(await first);
+        Assert.Null(model.TestButton.Result);
+
+        Assert.True(await model.SendTest());
+        Assert.True(model.TestButton.Succeeded);
+        Assert.True(store.SetPhoneSecret(Store.TokenKey, "new-sample-token"));
+        Assert.Null(model.TestButton.Result);
+    }
+
+    private sealed class DelayedPhone : IPhone
+    {
+        internal TaskCompletionSource<bool> Reply { get; } = new();
+        public Task<bool> Send(PhoneEvent _) => Reply.Task;
+    }
+
+    [Fact]
     public void LauncherChoicesShowInstalledAndKeepTheSelectedUnavailableLauncher()
     {
         var clock = new Clock();

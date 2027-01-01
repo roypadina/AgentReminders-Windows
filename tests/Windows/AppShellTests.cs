@@ -43,19 +43,19 @@ public sealed class AppShellTests
     public async Task PanelAndTrayPictures()
     {
         if (!OperatingSystem.IsWindows()) return;
-        await WpfHost.Run(() =>
+        await WpfHost.Run(async () =>
         {
             using var home = new TestFolder();
             using var sample = Fixtures.SampleStore();
             using var empty = Fixtures.EmptyStore();
-            using var varied = Fixtures.SampleStore();
+            using var varied = Fixtures.SampleStore(windows: new WpfHost.FakeClipboard());
             varied.Change(null, rows => rows.Add(new("019abcd0",
                 "בדיקה של גיבוי ותזכורת עם כותרת ארוכה במיוחד · Backup and recovery",
                 varied.Now.Plus(-1), varied.Now.Plus(-200), "user")
             {
                 Notes = "הערה ארוכה לבדיקת גלישה בשורה. Check the sample recovery and confirm that all files can be read.",
             }));
-            varied.CopyForAgent("1a2b3c4d");
+            await varied.CopyForAgent("1a2b3c4d");
             using var readonlyFile = new Store(new ReminderStore(home.Write("{ invalid", "reminders.json"), repair: false), Store.Mode.Fixture, false);
             Save("status-panel", sample, null);
             Save("status-panel-open", sample, sample.Due.First().Id);

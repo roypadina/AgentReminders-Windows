@@ -68,8 +68,6 @@ internal sealed partial class Store : IDisposable
         if (mode == Mode.App)
         {
             PausedUntil = Json.AsDouble(Preference("pausedUntil")) is { } seconds ? Dates.From2001(seconds) : null;
-            NtfyToken = ReadSecret(TokenKey);
-            NtfyFallbackURL = ReadSecret(FallbackKey);
         }
         Load();
     }
@@ -104,8 +102,6 @@ internal sealed partial class Store : IDisposable
     internal string? CopiedForAgent { get; private set; }
     internal CopyFeedback? Feedback { get; private set; }
     internal string? UndoLine { get; private set; }
-    internal string NtfyToken { get; private set; } = "";
-    internal string NtfyFallbackURL { get; private set; } = "";
     internal event Action? Changed;
     internal void NotifyChanged() => Changed?.Invoke();
     internal bool IsInstalled(Launcher value) => launcher.IsInstalled(value);
@@ -141,10 +137,14 @@ internal sealed partial class Store : IDisposable
 
     internal JsonNode? Preference(string key) => preferences[key];
 
-    private void ReadPreferences()
+    private bool ReadPreferences()
     {
+        var before = (Settings.NtfyServer, Settings.NtfyTopic);
         try { preferences = Prefs.Snapshot(); }
-        catch (Exception error) when (PreferenceProblem(error)) { }
+        catch (Exception error) when (PreferenceProblem(error)) { return false; }
+        if (before != (Settings.NtfyServer, Settings.NtfyTopic)) PhoneRevision++;
+        if (AppMode == Mode.App && legacyPhoneServer is null) LoadPhoneSecrets();
+        return true;
     }
 
     private static bool PreferenceProblem(Exception error) => error is IOException or UnauthorizedAccessException or TimeoutException;
@@ -171,7 +171,8 @@ internal sealed partial class Store : IDisposable
 
     internal bool SetPreference(string key, JsonNode? value)
     {
-        var saved = TrySetPreference(key, value);
+        var saved = (key != LaunchSettings.Key.NtfyServer || PinLegacyPhoneSecrets()) && TrySetPreference(key, value);
+        if (!saved) ReadPreferences();
         Sync(handle: false);
         return saved;
     }

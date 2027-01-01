@@ -48,3 +48,24 @@ internal sealed partial class SecretFiles(string folder, ISecretWrap wrap) : ISe
     [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9.-]{0,199}\z", RegexOptions.CultureInvariant)]
     private static partial Regex NameForm();
 }
+
+/// <summary>The server and value travel together inside the encrypted secret. Old files contain just the value.</summary>
+internal sealed record PhoneSecret(string Server, string Value)
+{
+    private const string Prefix = "AgentReminders:phone-server-v1\n";
+
+    internal static bool IsPacked(string text) => text.StartsWith(Prefix, StringComparison.Ordinal);
+
+    internal string Pack() => Value.Length == 0 ? "" : Prefix + Json.Write(Json.Object(("server", Server), ("value", Value)), JsonStyle.Compact);
+
+    internal static PhoneSecret? Unpack(string text, string legacyServer)
+    {
+        if (text.Length == 0) return null;
+        if (!IsPacked(text)) return new(legacyServer, text);
+        var packed = Json.TryParse(System.Text.Encoding.UTF8.GetBytes(text[Prefix.Length..]));
+        return Json.AsText(packed.At("server")) is { Length: > 0 } server && Json.AsText(packed.At("value")) is { Length: > 0 } value
+            ? new(server, value) : null;
+    }
+
+    public override string ToString() => nameof(PhoneSecret);
+}

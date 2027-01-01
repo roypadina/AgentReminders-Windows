@@ -33,7 +33,7 @@ internal sealed class KitParts : IDisposable
         kept = store.AppMode == Store.Mode.Demo || !installedCopy && !AppHome.IsTest ? new KitStore(null) : KitStore.For(App);
         FileWindow.Start(kept);
         // Every model mutation is saved before its effect. The quit handler releases the watch and timers after setup starts.
-        Updater = new(App, kept, UpdateWindow.Host(app, () => store.BusyWith ?? Cards?.Report.BusyWith, _ => Task.CompletedTask, host.Quit));
+        Updater = new(App, kept, UpdateWindow.Host(app, () => store.BusyWith ?? (host.HasUnsavedEditor ? "a reminder has unsaved changes" : Cards?.Report.BusyWith), _ => Task.CompletedTask, host.Quit));
         updateWindow = new(Updater);
         Usage = new(App, kept, Build, () => Updater.ForUsageData, KitApps.UninstallKeys,
             appSettings: () => store.UsageSettings(host.StartsWithWindows))

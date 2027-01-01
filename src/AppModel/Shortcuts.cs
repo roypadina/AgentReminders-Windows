@@ -9,10 +9,10 @@ internal static class Shortcuts
         new(ActionKind.Undo, "Ctrl+Z", LeaveTextEditing: true),
         new(ActionKind.Redo, "Ctrl+Y", LeaveTextEditing: true),
         new(ActionKind.Redo, "Ctrl+Shift+Z", LeaveTextEditing: true),
-        new(ActionKind.Run, "Ctrl+Enter"), new(ActionKind.Done, "Ctrl+D"),
+        new(ActionKind.Run, "Ctrl+Enter", LeaveTextEditing: true), new(ActionKind.Done, "Ctrl+D", LeaveTextEditing: true),
         new(ActionKind.Dismiss, "Ctrl+Delete", LeaveTextEditing: true),
-        new(ActionKind.Reopen, "Ctrl+Shift+R"), new(ActionKind.Edit, "Ctrl+E"),
-        new(ActionKind.CopyForAgent, "Ctrl+Shift+C"),
+        new(ActionKind.Reopen, "Ctrl+Shift+R", LeaveTextEditing: true), new(ActionKind.Edit, "Ctrl+E", LeaveTextEditing: true),
+        new(ActionKind.CopyForAgent, "Ctrl+Shift+C", LeaveTextEditing: true),
         new(ActionKind.Delete, "Delete", ListOnly: true, LeaveTextEditing: true),
         new(ActionKind.Exit, "Ctrl+Q"),
     ];

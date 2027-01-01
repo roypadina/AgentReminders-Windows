@@ -32,7 +32,7 @@ internal sealed class ModelFakes : IAppLauncher, ICommandRunner, IPhone, IWindow
     public Task<bool> Send(PhoneEvent message) { Pushes.Add(message); return Task.FromResult(true); }
     public void OpenMain() { }
     public void ShowOutput(string path) { }
-    public void Copy(string text) => Clipboard.Add(text);
+    public Task<bool> Copy(string text) { Clipboard.Add(text); return Task.FromResult(true); }
     public void Show(PopupView view) => LastView = view;
     public void End(Guid id, EndedBy who, Why why) => Ends.Add((id, who, why));
     public void Sound() => Sounds++;

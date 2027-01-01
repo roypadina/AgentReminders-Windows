@@ -31,15 +31,15 @@ internal sealed class AgentRemindersApp
             new Separator(), newReminder, new Separator(),
             Item(new("Exit Agent Reminders", ActionKind.Exit, Gesture: Shortcuts.For(ActionKind.Exit)), Run));
         Menu.Items.Add(app);
-        Menu.Items.Add(Dynamic("_Edit", () =>
+        Menu.Items.Add(Dynamic("_Edit", _ =>
         [
             new(store.UndoManager.UndoTitle, ActionKind.Undo, CanUndo, Gesture: Shortcuts.For(ActionKind.Undo)),
             new(store.UndoManager.RedoTitle, ActionKind.Redo, CanRedo, Gesture: Shortcuts.For(ActionKind.Redo)),
         ]));
-        Menu.Items.Add(Dynamic("_Reminder", Selection));
+        Menu.Items.Add(Dynamic("_Reminder", ids => Menus.Selection(store, ids)));
         var help = Header("_Help");
-        Add(help, Item(new("Agent Reminders Guide", ActionKind.Guide), Run),
-            Item(new("What's New in Agent Reminders", ActionKind.WhatsNew), Run));
+        Add(help, Item(new("Agent Reminders Guide", ActionKind.Guide), Run));
+        if (GuidePages.News.Count > 0) Add(help, Item(new("What's New in Agent Reminders", ActionKind.WhatsNew), Run));
         Menu.Items.Add(help);
         Menu.Color(Control.BackgroundProperty, PDColor.Hero);
         Menu.Color(Control.ForegroundProperty, PDColor.Ink);
@@ -52,7 +52,7 @@ internal sealed class AgentRemindersApp
 
     internal IReadOnlyList<MenuEntry> Selection() => Menus.Selection(store, store.Selection);
 
-    private MenuItem Dynamic(string title, Func<IReadOnlyList<MenuEntry>> entries)
+    private MenuItem Dynamic(string title, Func<string[], IReadOnlyList<MenuEntry>> entries)
     {
         var menu = Header(title);
         menu.Items.Add(new MenuItem());
@@ -60,7 +60,8 @@ internal sealed class AgentRemindersApp
         {
             if (e.OriginalSource != menu) return;
             menu.Items.Clear();
-            foreach (var entry in entries()) menu.Items.Add(Item(entry, Run));
+            var ids = store.Selection.ToArray();
+            foreach (var entry in entries(ids)) menu.Items.Add(Item(entry, chosen => Run(chosen, ids)));
         };
         return menu;
     }
@@ -88,14 +89,18 @@ internal sealed class AgentRemindersApp
         return item;
     }
 
-    internal IEnumerable<PDMenuEntry?> ContextEntries() => Selection().Select(ContextEntry);
+    internal IEnumerable<PDMenuEntry?> ContextEntries()
+    {
+        var ids = store.Selection.ToArray();
+        return Menus.Selection(store, ids).Select(ContextEntry).ToArray();
 
-    private PDMenuEntry? ContextEntry(MenuEntry entry) => entry.Separator ? null : new(entry.Title,
-        () => Run(entry), Key: entry.Gesture ?? "", Enabled: entry.Enabled, Items: entry.Children?.Select(ContextEntry).ToArray());
+        PDMenuEntry? ContextEntry(MenuEntry entry) => entry.Separator ? null : new(entry.Title,
+            () => Run(entry, ids), Key: entry.Gesture ?? "", Enabled: entry.Enabled, Items: entry.Children?.Select(ContextEntry).ToArray());
+    }
 
     internal bool Press(Key key, ModifierKeys modifiers, bool onList, bool editingText)
     {
-        if (key == Key.Enter && modifiers == ModifierKeys.None && onList && store.Selection.Count == 1)
+        if (key == Key.Enter && modifiers == ModifierKeys.None && onList && !editingText && store.Selection.Count == 1)
         {
             store.Edit(store.Selection.First());
             return true;
@@ -124,10 +129,11 @@ internal sealed class AgentRemindersApp
             (keys.Contains("Shift") ? ModifierKeys.Shift : ModifierKeys.None));
     }
 
-    internal void Run(MenuEntry entry)
+    internal void Run(MenuEntry entry) => Run(entry, store.Selection.ToArray());
+
+    private void Run(MenuEntry entry, string[] ids)
     {
         if (!entry.Enabled) return;
-        var ids = store.Selection.ToArray();
         var id = entry.ReminderID;
         switch (entry.Kind)
         {
@@ -147,8 +153,8 @@ internal sealed class AgentRemindersApp
             case ActionKind.Reopen: store.Reopen(ids); break;
             case ActionKind.Snooze: if (entry.Option is { } option) store.Snooze(ids, option); break;
             case ActionKind.Delete: store.Delete(ids); break;
-            case ActionKind.CopyID: store.CopyIDs(ids); break;
-            case ActionKind.CopyForAgent: if (id is not null) store.CopyForAgent(id); break;
+            case ActionKind.CopyID: _ = store.CopyIDs(ids); break;
+            case ActionKind.CopyForAgent: if (id is not null) _ = store.CopyForAgent(id); break;
         }
     }
 

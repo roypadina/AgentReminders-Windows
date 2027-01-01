@@ -59,13 +59,80 @@ internal static class SettingsPages
     internal static string GroupRowsTitle(GroupRows rows) => rows == GroupRows.Click ? "Click to expand" : "Always expanded";
 
     internal const string PopupCaption = "Capsule is one line that opens when you point at it; its pin keeps it open. Hairline is a full card. A reminder back from a snooze, or still due after 10 minutes, comes back; a Capsule then opens fully. After an automatic run, a pop-up says it ran; a failed one is a Hairline card.";
-    internal const string GroupRowsCaption = "Two or more at once share one card, a row each. Click to expand opens one row at a time on a click, never on hover; one that came back or failed starts open.";
+    internal const string GroupRowsCaption = "Two or more at once share one card with up to five rows and “+n more” for the others. Click to expand opens one row at a time on a click, never on hover; one that came back or failed starts open.";
     internal const string PhoneCaption = "Only reminders set to send go to the phone. The phone gets the title, the kind of action, the folder's name and how late — never the prompt or the command.";
     internal const string AutomaticRunsCaption = "Reminders set to run automatically can start sessions or run commands without asking.";
 }
 
 internal sealed partial class Store
 {
+    private readonly Dictionary<string, PhoneSecret> phoneSecrets = [];
+    private readonly HashSet<string> unpinnedPhoneSecrets = [];
+    private readonly HashSet<string> unreadablePhoneSecrets = [];
+    private string? legacyPhoneServer;
+    internal int PhoneRevision { get; private set; }
+    internal string NtfyToken => PhoneSecretValue(TokenKey);
+    internal string NtfyFallbackURL => PhoneSecretValue(FallbackKey);
+
+    internal string? PhoneSecretServer(string key) => phoneSecrets.GetValueOrDefault(key)?.Server;
+    private string PhoneSecretValue(string key) => !unreadablePhoneSecrets.Contains(key) &&
+        phoneSecrets.GetValueOrDefault(key) is { } secret && secret.Server == Settings.NtfyServer ? secret.Value : "";
+
+    private void LoadPhoneSecrets()
+    {
+        legacyPhoneServer ??= Settings.NtfyServer;
+        foreach (var key in new[] { TokenKey, FallbackKey })
+        {
+            var stored = ReadSecret(key);
+            if (stored is null)
+            {
+                if (unreadablePhoneSecrets.Add(key)) PhoneRevision++;
+                continue;
+            }
+
+            if (unreadablePhoneSecrets.Remove(key)) PhoneRevision++;
+            var secret = PhoneSecret.Unpack(stored, legacyPhoneServer);
+            if (secret != phoneSecrets.GetValueOrDefault(key)) PhoneRevision++;
+            if (secret is null) phoneSecrets.Remove(key);
+            else phoneSecrets[key] = secret;
+            if (secret is not null && !PhoneSecret.IsPacked(stored)) unpinnedPhoneSecrets.Add(key);
+            else unpinnedPhoneSecrets.Remove(key);
+        }
+        PinLegacyPhoneSecrets();
+    }
+
+    // If an old file cannot be read or migrated yet, keep its original server until it can be pinned on disk.
+    private bool PinLegacyPhoneSecrets()
+    {
+        foreach (var key in unpinnedPhoneSecrets.ToArray())
+            if (!unreadablePhoneSecrets.Contains(key) && secrets.Set(key, phoneSecrets[key].Pack())) unpinnedPhoneSecrets.Remove(key);
+        return AppMode != Mode.App || legacyPhoneServer is not null && unpinnedPhoneSecrets.Count == 0 && unreadablePhoneSecrets.Count == 0;
+    }
+
+    internal bool SetPhoneSecret(string key, string value)
+    {
+        if (key is not (TokenKey or FallbackKey)) return false;
+        var secret = new PhoneSecret(Settings.NtfyServer, value);
+        if (value.Length == 0 && PhoneSecretServer(key) is { } server && server != secret.Server) return false;
+        if (AppMode == Mode.App && !secrets.Set(key, secret.Pack())) return false;
+        unpinnedPhoneSecrets.Remove(key);
+        unreadablePhoneSecrets.Remove(key);
+        if (value.Length == 0) phoneSecrets.Remove(key);
+        else phoneSecrets[key] = secret;
+        PhoneRevision++;
+        NotifyChanged();
+        return true;
+    }
+
+    internal string SettingsSnapshot => preferences.ToJsonString();
+
+    internal void ReloadSettings()
+    {
+        var alreadyReadSecrets = legacyPhoneServer is not null;
+        if (ReadPreferences() && alreadyReadSecrets) LoadPhoneSecrets();
+        NotifyChanged();
+    }
+
     internal Dictionary<PopupCase, PopupStyle> PopupStyleSettings => PopupStyles.Decode(Preference("alertStyles"));
     internal GroupRows GroupRows => RawValue.Parse<GroupRows>(Json.AsText(Preference("groupRows"))) ?? GroupRows.Click;
 
@@ -82,26 +149,52 @@ internal sealed partial class Store
 
 internal sealed class PhoneSettingsModel(Store store)
 {
+    private int generation, seenRevision = store.PhoneRevision;
     private bool sending;
     private bool? sent;
 
-    internal PhoneTestButton TestButton => new("Send Test Notification", store.Settings.PhoneReady && !sending && store.AppMode == Store.Mode.App,
-        sending, sent is null ? null : sent.Value ? "Sent. Check your phone." : "Couldn't send. Check the server, topic and token, then try again.", sent);
+    internal void Invalidate()
+    {
+        generation++;
+        sending = false;
+        sent = null;
+    }
+
+    private void CheckRevision()
+    {
+        if (seenRevision == store.PhoneRevision) return;
+        seenRevision = store.PhoneRevision;
+        Invalidate();
+    }
+
+    internal PhoneTestButton TestButton
+    {
+        get
+        {
+            CheckRevision();
+            return new("Send Test Notification", store.Settings.PhoneReady && !sending && store.AppMode == Store.Mode.App,
+                sending, sent is null ? null : sent.Value ? "Sent. Check your phone." : "Couldn't send. Check the server, topic and token, then try again.", sent);
+        }
+    }
 
     internal async Task<bool> SendTest()
     {
         if (!TestButton.Enabled) return false;
+        var test = ++generation;
         sending = true;
         sent = null;
         store.NotifyChanged();
         try
         {
-            sent = await store.SendTestPush();
-            return sent.Value;
+            var result = await store.SendTestPush();
+            CheckRevision();
+            if (test != generation) return false;
+            sent = result;
+            return result;
         }
         finally
         {
-            sending = false;
+            if (test == generation) sending = false;
             store.NotifyChanged();
         }
     }

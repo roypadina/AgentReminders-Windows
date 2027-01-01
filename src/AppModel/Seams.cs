@@ -13,7 +13,7 @@ internal interface IWindows
 {
     void OpenMain();
     void ShowOutput(string path);
-    void Copy(string text);
+    Task<bool> Copy(string text);
 }
 
 internal sealed record LaunchRequest(LaunchSettings Settings, bool Automatic, string? Unavailable, string? NewSessionID);
@@ -53,7 +53,7 @@ internal sealed class NoApp : INotifications, IWindows, IAppLauncher, ICommandRu
     public void Announce(string text) { }
     public void OpenMain() { }
     public void ShowOutput(string path) { }
-    public void Copy(string text) { }
+    public Task<bool> Copy(string text) => Task.FromResult(false);
     public bool IsInstalled(Launcher launcher) => launcher == Launcher.Powershell;
     public Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request) =>
         Task.FromResult<(string?, string)>(("The launcher is unavailable.", ""));

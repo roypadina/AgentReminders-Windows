@@ -8,6 +8,8 @@ internal interface IMainWindows
     /// <summary>A sheet on the main window, which comes up with it.</summary>
     void ShowEditor(EditorRequest request);
     void ShowSettings(SettingsPage page = SettingsPage.General);
+    /// <summary>An open reminder editor has input that an update must preserve.</summary>
+    bool HasUnsavedEditor { get; }
     /// <summary>Before the program ends: places are saved, a question about unsaved changes is not asked.</summary>
     void CloseAll();
 }

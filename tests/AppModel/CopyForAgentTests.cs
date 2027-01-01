@@ -47,7 +47,7 @@ public sealed class CopyForAgentTests
         Assert.Equal(prefs.ToJsonString(), store.Prefs.Snapshot().ToJsonString());
 
         clock.Now = clock.Now.Plus(0.3);
-        Assert.True(store.CopyForAgent(r.Id, Store.CopyFeedback.Editor));
+        Assert.True(await store.CopyForAgent(r.Id, Store.CopyFeedback.Editor));
         clock.Now = clock.Now.Plus(1.8);
         store.Tick();
         Assert.Equal(r.Id, store.CopiedForAgent);

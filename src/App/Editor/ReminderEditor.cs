@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using PadinaDesign;
 using PadinaKit;
@@ -25,6 +27,10 @@ internal sealed class ReminderEditor : ContentControl
     private readonly PDStack endActions = H(8);
     private readonly TextBox title;
     private readonly PDDateTime due;
+    private readonly PDLine reload;
+    private readonly PDButton reloadButton;
+    private bool leavingTime, pendingTime;
+    private string timeProblem = "";
     private readonly PDRadios<ReminderAction> radios;
     private readonly List<(Reminder.Field Field, FrameworkElement Element)> problems = [];
     private ValueList<ActionButton>? buttonState;
@@ -34,6 +40,7 @@ internal sealed class ReminderEditor : ContentControl
     private string? error, shownError, output;
 
     internal string Heading => model.Heading;
+    internal bool HasUnsavedChanges => model.Dirty || pendingTime || timeProblem.Length > 0;
 
     internal ReminderEditor(Store store, EditorRequest request, Action<EditorRequest?> close,
         IEnumerable<ClaudeSessions.RecentSession>? recent = null)
@@ -54,8 +61,34 @@ internal sealed class ReminderEditor : ContentControl
         var notes = Area("Notes", model.Draft.Notes, (r, value) => r with { Notes = value }, Reminder.Field.Notes, false);
         // The picker leaves an existing past due time alone. EditorModel checks any changed time against the current clock.
         due = new PDDateTime("Due", model.Draft.DueAt, DateTimeOffset.MinValue, value => Edit(r => r with { DueAt = value }));
+        // The kit restores its last value on focus loss. Keep the invalid draft's message
+        // until the user edits the time again or explicitly chooses a quick time.
+        var timeBox = LiveFocus.Descendants(due).OfType<TextBox>().Single();
+        timeBox.PreviewLostKeyboardFocus += (_, _) =>
+        {
+            var invalid = timeProblem.Length > 0 ? timeBox.Text : null;
+            leavingTime = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+            {
+                leavingTime = false;
+                if (invalid is not null && timeProblem.Length > 0 && timeBox.IsLoaded && timeBox.IsEnabled)
+                    timeBox.Text = invalid;
+            });
+        };
+        timeBox.TextChanged += (_, _) =>
+        {
+            pendingTime = timeBox.Text != TimeZoneInfo.ConvertTime(due.Value, TimeZoneInfo.Local).ToString("t", CultureInfo.CurrentCulture);
+            if (!leavingTime || due.Problem.Length > 0) timeProblem = due.Problem;
+            if (timeProblem.Length > 0) due.Problem = "";
+            Refresh();
+        };
+        due.PreviewKeyDown += (_, e) =>
+        {
+            if (e.OriginalSource == timeBox && e.Key == Key.Enter && timeProblem.Length > 0) e.Handled = true;
+        };
         var quick = new PDFlow(6, Remind.Quick.Select(option => Button(EditorModel.QuickTitle(option), () =>
         {
+            timeProblem = "";
             model.Quick(option);
             due.Value = model.Draft.DueAt;
             Refresh();
@@ -68,6 +101,14 @@ internal sealed class ReminderEditor : ContentControl
             BuildRules();
             Refresh();
         });
+        reloadButton = Button("Reload", () =>
+        {
+            if (!model.CanReload || request.ReminderID is not { } id) return;
+            if (HasUnsavedChanges && !PDWindow.Ask(Window.GetWindow(this), "Reload Reminder?",
+                    "Reloading replaces the unsaved changes in this editor.", "Reload")) return;
+            close(new(id));
+        });
+        reload = new PDLine(EditorModel.ReloadMessage, control: reloadButton);
         form.Children.Add(new PDGroup("Reminder", titleRow, notes));
         form.Children.Add(new PDGroup("When", due, new PDBlock(quick), ProblemLine(Reminder.Field.When)));
         form.Children.Add(new PDGroup("Action", new PDBlock(radios)));
@@ -75,6 +116,13 @@ internal sealed class ReminderEditor : ContentControl
         form.Children.Add(new PDGroup("", model.PhoneCaption, null,
             Toggle("Send to phone", "iphone", model.Push, on => Edit(r => r with { Push = on }))));
         form.Children.Add(lateDetails);
+        if (model.ShownLateAction is { } late)
+        {
+            var isCommand = late.Action == ReminderAction.Command;
+            var actual = new PDSelectable(isCommand ? late.Command : late.Prompt, PDFont.Code) { TextWrapping = TextWrapping.Wrap };
+            form.Children.Add(new PDGroup("Run Now Uses the Late Rule",
+                new PDBlock(V(4, Text(isCommand ? "Command" : "Prompt", PDFont.BodyStrong), actual))));
+        }
 
         footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         footer.ColumnDefinitions.Add(new());
@@ -91,7 +139,7 @@ internal sealed class ReminderEditor : ContentControl
         var header = model.Original is { } original ? AgentReminders.MainView.Row(store, original, showState: false) : null;
         var sign = header is null ? new PDSign(PDRole.News, PDGlyph.Add, 36)
             : new PDSign(MainView.Role(header.Tone), AppLook.Glyph(header.Symbol), 36);
-        Content = new PDSetupSheet(model.Heading, "", V(12, form, facts), [], footer, scrolls: true, sign: sign);
+        Content = new PDSetupSheet(model.Heading, "", V(12, reload, form, facts), [], footer, scrolls: true, sign: sign);
         Loaded += (_, _) =>
         {
             store.Changed += Refresh;
@@ -330,15 +378,20 @@ internal sealed class ReminderEditor : ContentControl
 
     private void Refresh()
     {
-        if (shownReadOnly != model.ReadOnly)
+        var readOnly = model.ReadOnly || running;
+        if (shownReadOnly != readOnly)
         {
-            shownReadOnly = model.ReadOnly;
-            form.IsEnabled = !model.ReadOnly;
+            shownReadOnly = readOnly;
+            form.IsEnabled = !readOnly;
+            facts.IsEnabled = !running;
         }
+        reload.Visibility = model.SavedChanged ? Visibility.Visible : Visibility.Collapsed;
+        reloadButton.IsEnabled = model.CanReload && !running;
         var errors = model.ReadOnly ? [] : model.Problems;
         foreach (var (field, element) in problems)
         {
-            var words = string.Join("\n", errors.Where(error => error.Field == field).Select(error => error.Message));
+            var words = field == Reminder.Field.When && timeProblem.Length > 0 ? timeProblem
+                : string.Join("\n", errors.Where(error => error.Field == field).Select(error => error.Message));
             switch (element)
             {
                 case PDLine line: line.Problem = words; break;
@@ -361,7 +414,12 @@ internal sealed class ReminderEditor : ContentControl
         }
         RefreshFacts();
 
-        var buttons = model.Buttons;
+        var buttons = model.Buttons.Select(button => button.Kind switch
+        {
+            ActionKind.Save when timeProblem.Length > 0 => button with { Enabled = false },
+            ActionKind.Run when pendingTime || timeProblem.Length > 0 => button with { Enabled = false },
+            _ => button,
+        }).ToValueList();
         if (buttons == buttonState) return;
         buttonState = buttons;
         var focus = LiveFocus.Capture(footer);
@@ -395,7 +453,12 @@ internal sealed class ReminderEditor : ContentControl
         facts.Child = V(12, from.Count == 0 ? null : new PDGroup("From session", from.Select(fact =>
             Fact(fact, fact.Label switch
             {
-                "Session ID" => Button("Copy Session ID", () => Copy(fact.Value, facts), glyph: PDGlyph.Copy),
+                "Session ID" => Button("Copy Session ID", async () =>
+                {
+                    error = await Copy(fact.Value) ? null : Store.ClipboardBusy;
+                    if (error is null) MainView.Announce(facts, "Copied");
+                    Refresh();
+                }, glyph: PDGlyph.Copy),
                 "Folder" when org?.OriginCwd is { } folder => Button("Show in File Explorer", () =>
                 {
                     if (!ExplorerSelection.SelectFolder(folder, store.Home))
@@ -420,20 +483,21 @@ internal sealed class ReminderEditor : ContentControl
         switch (kind)
         {
             case ActionKind.Close: close(null); return;
-            case ActionKind.Save: if (model.Save()) { close(null); return; } break;
+            case ActionKind.Save: if (timeProblem.Length == 0 && model.Save()) { close(null); return; } break;
             case ActionKind.Reopen:
                 if (model.Reopen()) { close(null); return; }
                 error = store.ChangeRefusal;
                 break;
             case ActionKind.Duplicate: if (model.Duplicate() is { } request) { close(request); return; } break;
-            case ActionKind.CopyForAgent: model.CopyForAgent(); break;
+            case ActionKind.CopyForAgent: error = null; await model.CopyForAgent(); break;
             case ActionKind.Run:
+                if (pendingTime || timeProblem.Length > 0) return;
                 running = true;
                 buttonState = null;
                 Refresh();
                 try
                 {
-                    if (await model.RunNow()) { close(null); return; }
+                    if (await model.RunNow() && !HasUnsavedChanges && IsLoaded) { close(null); return; }
                 }
                 finally
                 {
@@ -445,12 +509,29 @@ internal sealed class ReminderEditor : ContentControl
         Refresh();
     }
 
-    internal static bool Copy(string words, FrameworkElement caller)
+    internal static Task<bool> Copy(string words)
     {
-        try { Clipboard.SetText(words); }
-        catch (ExternalException) { return false; }
-        MainView.Announce(caller, "Copied");
-        return true;
+        var copied = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            // OLE clipboard calls need an STA. Make one attempt at a time so both the
+            // write and flush share this retry budget.
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    System.Windows.Forms.Clipboard.SetDataObject(words, true, 0, 0);
+                    copied.SetResult(true);
+                    return;
+                }
+                catch (ExternalException) when (attempt < 4) { Thread.Sleep(100); }
+                catch (ExternalException) { break; }
+            }
+            copied.SetResult(false);
+        }) { IsBackground = true, Name = "Clipboard" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return copied.Task;
     }
 
     internal static PDLine Toggle(string title, string symbol, bool value, Action<bool> changed)

@@ -15,13 +15,13 @@ internal static class GuidePages
         new()
         {
             Id = "tray", Introduced = "0.7.0", Title = "It waits in the tray",
-            Text = "The icon shows a dot and a count when something is due. Click it for the panel: what is due, and what comes next. Right-click it for the menu, where Agent Reminders Guide opens this guide again.",
+            Text = "The tray icon shows a dot when reminders are due, with a count if enabled in Settings. Click it to see what is due and what comes next, or right-click and choose Agent Reminders Guide to open this tour.",
             Picture = "The Agent Reminders panel with due reminders and the upcoming ones.", Art = GuidePictures.Panel,
         },
         new()
         {
             Id = "resume", Introduced = "0.7.0", Title = "One click brings the session back",
-            Text = "Resume Session reopens the same conversation with the agent's own note; Start Session opens a fresh one. The panel names the agent, the session and the folder before you click. Settings › Sessions picks where it opens.",
+            Text = "Resume Session reopens the same conversation with the reminder’s prompt, while Start Session opens a fresh one. The panel can show where the reminder came from. Open its details to see the launch folder.",
             Picture = "An open Capsule with Resume Session, Snooze, Done and Details.", Art = GuidePictures.Resume,
         },
         new()
@@ -33,8 +33,8 @@ internal static class GuidePages
         new()
         {
             Id = "popup-styles", Introduced = "0.7.0", Title = "Choose how reminders look",
-            Text = "A reminder that comes due is a one-line Capsule; point at it to open it. One back from a snooze, or still due after 10 minutes, is a full Hairline card. Two or more share one card, a row each, with styles in Settings › Pop-ups.",
-            Picture = "A Capsule when a reminder comes due, a Hairline card when it comes back, and one card with a row each when several are due.", Art = GuidePictures.Ladder,
+            Text = "Point at a due Capsule to open it. A reminder that comes back from snooze or is still due after 10 minutes opens fully. Group cards show up to five rows and “+n more” when there are others.",
+            Picture = "A Capsule when a reminder comes due, a Hairline card when it comes back, and one card with several reminder rows.", Art = GuidePictures.Ladder,
         },
         new()
         {
@@ -51,7 +51,7 @@ internal static class GuidePages
         new()
         {
             Id = "automatic-runs", Introduced = "0.7.0", Title = "Let reminders run on their own",
-            Text = "Allow automatic runs in Settings › Agents, and choose PowerShell focus in Settings › Sessions. Automation ran shows until the agent answers. Late rules handle reminders the PC missed.",
+            Text = "With Settings › Agents › Allow automatic runs on, reminders set to run automatically start sessions or run commands when due. The three latest Automation ran notices can stay until the agent answers. Agent marks show for about five seconds.",
             Picture = "A Capsule saying a command ran automatically, and a late reminder whose rule leaves it for you.", Art = GuidePictures.Automatic,
         },
         new()

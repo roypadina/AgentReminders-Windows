@@ -55,6 +55,88 @@ public sealed class EditorModelTests
     }
 
     [Fact]
+    public async Task RunNowRefusesAnUnseenDiskEditAndAllowsAReload()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        var file = new ReminderStore(folder["reminders.json"]);
+        var r = new Reminder("ab000001", "Example", clock.Now.Plus(3600), clock.Now, "user")
+            { Action = ReminderAction.New, Cwd = folder.Path, Prompt = "First" };
+        file.Mutate(data => data.Reminders = [r]);
+        using var store = fakes.Store(file, clock, home: folder.Path);
+        var editor = new EditorModel(store, new(r.Id));
+        file.Mutate(data => data.Reminders = [data.Reminders[0] with { Prompt = "Replacement" }]);
+
+        Assert.False(await editor.RunNow());
+        Assert.True(editor.SavedChanged);
+        Assert.False(editor.RunButton?.Enabled);
+        Assert.Empty(fakes.Launches);
+        var reloaded = new EditorModel(store, new(r.Id));
+        Assert.True(await reloaded.RunNow());
+        Assert.Equal("Replacement", Assert.Single(fakes.Launches).Reminder.Prompt);
+    }
+
+    [Fact]
+    public async Task RunNowRequiresReloadBeforeUsingAnAppliedLatePrompt()
+    {
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        var file = new ReminderStore(null);
+        var r = new Reminder("ab000001", "Example", clock.Now.Plus(-3600), clock.Now.Plus(-7200), "user")
+        {
+            Action = ReminderAction.New, Prompt = "First", LateRules = [new(1800, LateRule.Kind.Prompt, "Late prompt")],
+        };
+        file.Mutate(data => data.Reminders = [r]);
+        using var store = fakes.Store(file, clock);
+        var editor = new EditorModel(store, new(r.Id));
+
+        Assert.Null(editor.ShownLateAction);
+        Assert.False(await editor.RunNow());
+        Assert.True(editor.SavedChanged);
+        Assert.Empty(fakes.Launches);
+
+        var reloaded = new EditorModel(store, new(r.Id));
+        Assert.Equal("Late prompt", reloaded.ShownLateAction?.Prompt);
+        Assert.True(await reloaded.RunNow());
+        Assert.Equal("Late prompt", Assert.Single(fakes.Launches).Reminder.Prompt);
+    }
+
+    [Fact]
+    public async Task RunNowKeepsTheDraftReadOnlyUntilItFinishes()
+    {
+        var clock = new Clock();
+        var fakes = new ModelFakes();
+        var file = new ReminderStore(null);
+        var gate = new TaskCompletionSource<(string?, string)>();
+        fakes.OnLaunch = (_, _) => gate.Task;
+        var r = new Reminder("ab000001", "Example", clock.Now.Plus(3600), clock.Now, "user")
+            { Action = ReminderAction.New, Prompt = "First" };
+        file.Mutate(data => data.Reminders = [r]);
+        using var store = fakes.Store(file, clock);
+        var editor = new EditorModel(store, new(r.Id));
+
+        var run = editor.RunNow();
+        Assert.True(editor.Running);
+        Assert.False(editor.CanSave);
+        editor.Update(d => d with { Title = "Typed during run" });
+        Assert.False(editor.Dirty);
+        gate.SetResult((null, ""));
+        Assert.True(await run);
+        Assert.False(editor.Running);
+    }
+
+    [Fact]
+    public async Task CopyForAgentReportsClipboardFailureWithoutConfirming()
+    {
+        using var store = Fixtures.SampleStore(new Clock());
+        var editor = new EditorModel(store, new("7a3c9eb2"));
+        Assert.False(await editor.CopyForAgent());
+        Assert.Equal(Store.ClipboardBusy, editor.Refusal);
+        Assert.DoesNotContain(editor.Buttons, b => b.Label == "Copied");
+    }
+
+    [Fact]
     public void ChangingTargetClearsItsOldConfigAndIncompatibleFields()
     {
         using var folder = new TestFolder();

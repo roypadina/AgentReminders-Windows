@@ -14,7 +14,11 @@ internal static class WelcomeWindow
     internal static PDWindow Create(Func<bool> starts, Action<bool> startup, UsageData usage, Action support, Action agents)
     {
         PDWindow window = null!;
-        var toggle = new PDToggle("Start with Windows", starts(), on => startup(on));
+        var toggle = SettingsViews.ToggleSetting("Start with Windows", starts, on =>
+        {
+            startup(on);
+            return starts() == on;
+        });
         var content = Content(toggle, usage, support,
             () => { window.Close(); agents(); }, () => window.Close());
         window = new PDWindow("Welcome", content, Width, Height, resizes: false);
@@ -34,9 +38,9 @@ internal static class WelcomeWindow
             Fill(V(4, Said("Welcome to Agent Reminders", PDFont.Sentence, wrap: true),
                 Detail("Your coding agent says it will check again in three days. Agent Reminders makes that true: the agent leaves a reminder, and when it is due one click brings the same session back.")), left: logo.Margin(0, 0, 12)),
             Row("clock.arrow.circlepath", "Agent Reminders lives in the tray.",
-                "Its icon shows a dot and a count when a reminder is due. Click it for what is due and what comes next."),
+                "Its icon shows a dot when a reminder is due, and a count if you have it on in Settings. Click it for what is due and what comes next."),
             Row("terminal", "Agents add reminders with agent-reminders.",
-                "Set Up Agents teaches Claude Code and Codex the command. Nothing runs until you click."),
+                "Set Up Agents teaches Claude Code and Codex the command. Reminders wait for your click unless you allow automatic runs in Settings › Agents and the reminder is set to run automatically."),
             Row("questionmark.circle", "Icon missing?",
                 "Look behind the arrow at the corner of the taskbar, or go to Windows Settings › Personalization › Taskbar. Open Agent Reminders again from Start to get its window."),
             new PDGroup("", "Recommended: Agent Reminders can only alert you while it is open.", null, startup),

@@ -3,6 +3,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using AgentReminders.App;
 using PadinaDesign;
 using MainPage = AgentReminders.App.MainView;
@@ -40,6 +41,92 @@ public sealed class MainWindowsTests
     }
 
     [Fact]
+    public async Task ReminderShortcutsLeaveTheFocusedSearchFieldAlone()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(async () =>
+        {
+            using var store = Fixtures.SampleStore(new Clock());
+            var host = new Host();
+            var window = new MainWindow(store, host, new MainWindows(store, host));
+            try
+            {
+                window.Show();
+                window.Activate();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var view = window.View;
+                view.Reveal("1a2b3c4d");
+                var search = Find<TextBox>(view.Search, "Search");
+                Assert.True(RaiseKey(Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement), Key.F, ctrl: true));
+                Assert.Same(search, Keyboard.FocusedElement);
+                search.Text = "deploy";
+                view.Refresh();
+                Assert.Equal(["1a2b3c4d"], store.Selection);
+
+                foreach (var key in new[] { Key.Enter, Key.D, Key.E, Key.Delete })
+                    Assert.False(RaiseKey(search, key, ctrl: true));
+                Assert.Equal(ReminderStatus.Scheduled, store.Reminder("1a2b3c4d")!.Status);
+                Assert.Null(store.Editing);
+                Assert.DoesNotContain("1a2b3c4d", store.Failures.Keys);
+                Assert.True(RaiseKey(search, Key.Escape));
+                Assert.Empty(search.Text);
+                Assert.True(RaiseKey(search, Key.N, ctrl: true));
+                Assert.NotNull(store.Editing);
+
+                Assert.True(view.List.Focus());
+                Assert.True(RaiseKey(Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement), Key.D, ctrl: true));
+                Assert.Equal(ReminderStatus.Done, store.Reminder("1a2b3c4d")!.Status);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task OpenReminderMenusKeepTheSelectionTheyWereBuiltFor()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var store = Fixtures.SampleStore(new Clock());
+            var host = new Host();
+            var windows = new MainWindows(store, host);
+            var commands = new AgentRemindersApp(store, host, windows, new MainPage(store, host, windows));
+            const string first = "1a2b3c4d", second = "2b3c4d5e", third = "7a3c9eb2";
+            store.Selection.Add(first);
+            var reminderMenu = commands.Menu.Items.OfType<MenuItem>().Single(item => (string)item.Header == "_Reminder");
+            reminderMenu.RaiseEvent(new RoutedEventArgs(MenuItem.SubmenuOpenedEvent, reminderMenu));
+            var done = reminderMenu.Items.OfType<MenuItem>().Single(item => (string)item.Header == "Mark as Done");
+
+            store.Selection.Clear();
+            store.Selection.Add(second);
+            var context = commands.ContextEntries().OfType<PDMenuEntry>().Single(item => item.Title == "Mark as Done");
+            store.Selection.Clear();
+            store.Selection.Add(third);
+
+            done.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent, done));
+            context.Run!.Invoke();
+            Assert.Equal(ReminderStatus.Done, store.Reminder(first)!.Status);
+            Assert.Equal(ReminderStatus.Done, store.Reminder(second)!.Status);
+            Assert.Equal(ReminderStatus.Scheduled, store.Reminder(third)!.Status);
+        });
+    }
+
+    private static bool RaiseKey(UIElement target, Key key, bool ctrl = false)
+    {
+        var source = PresentationSource.FromVisual(target)!;
+        var device = new RoutedKeyboard(source, ctrl);
+        var args = new KeyEventArgs(device, source, Environment.TickCount, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+        target.RaiseEvent(args);
+        return args.Handled;
+    }
+
+    private sealed class RoutedKeyboard(PresentationSource source, bool ctrl) : KeyboardDevice(InputManager.Current)
+    {
+        public override PresentationSource ActiveSource => source;
+        protected override KeyStates GetKeyStatesFromSystem(Key key) => ctrl && key == Key.LeftCtrl ? KeyStates.Down : KeyStates.None;
+    }
+
+    [Fact]
     public async Task ListRecyclesContainersForTwoThousandGroupedReminders()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -63,6 +150,17 @@ public sealed class MainWindowsTests
                 store.Main.SetGroup(store, MainGroup.Session);
                 view.Refresh();
                 CheckContainers();
+                var chosen = view.List.Items[4];
+                view.List.SelectedItem = chosen;
+                var selectedID = Assert.Single(store.Selection);
+                store.Change(null, list =>
+                {
+                    var index = list.FindIndex(r => r.Id == selectedID);
+                    list[index] = list[index] with { Title = "Moved", ClosedAt = now.Plus(60), SessionName = "Session 40" };
+                });
+                view.Refresh();
+                Assert.Equal([selectedID], store.Selection);
+                Assert.Single(view.List.SelectedItems);
 
                 Find<TextBox>(view.Search, "Search").Text = "Reminder 0012";
                 view.Refresh();
@@ -78,10 +176,142 @@ public sealed class MainWindowsTests
                 {
                     window.UpdateLayout();
                     Assert.Equal(2_000, view.List.Items.Count);
-                    Assert.InRange(LiveFocus.Descendants(view.List).OfType<ListBoxItem>().Count(), 1, 100);
+                    var seen = new Dictionary<ListBoxItem, object>();
+                    var reused = false;
+                    var scroll = LiveFocus.Descendants(view.List).OfType<ScrollViewer>().First();
+                    foreach (var offset in new[] { 0, 450, 900, 1350, 1800, 2250, 900, 0 })
+                    {
+                        scroll.ScrollToVerticalOffset(offset);
+                        window.UpdateLayout();
+                        var containers = LiveFocus.Descendants(view.List).OfType<ListBoxItem>().ToArray();
+                        Assert.InRange(containers.Length, 1, 100);
+                        foreach (var row in containers)
+                        {
+                            if (row.Content is not { } item || !view.List.Items.Contains(item)) continue;
+                            if (seen.TryGetValue(row, out var before) && !ReferenceEquals(before, item)) reused = true;
+                            seen[row] = item;
+                        }
+                    }
+                    Assert.True(reused, "Scrolling should reuse a row container for another reminder.");
                 }
             }
             finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task InvalidTimeKeepsSaveDisabledAfterFocusMoves()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(async () =>
+        {
+            using var store = Fixtures.SampleStore(new Clock());
+            var closed = false;
+            var editor = new ReminderEditor(store, new("7a3c9eb2"), _ => closed = true);
+            var window = new PDWindow(editor.Heading, editor, 665, 690);
+            try
+            {
+                window.Show();
+                window.Activate();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var time = Find<TextBox>(editor, "Due time");
+                Assert.True(time.Focus());
+                time.Text = "unreadable";
+                Assert.True(editor.HasUnsavedChanges);
+                Assert.False(Find<PDButton>(editor, "Save").IsEnabled);
+                Assert.True(Find<TextBox>(editor, "Title").Focus());
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Assert.False(Find<PDButton>(editor, "Save").IsEnabled);
+                Assert.Contains(LiveFocus.Descendants(editor).OfType<TextBlock>(), line =>
+                    line.Visibility == Visibility.Visible && line.Text.StartsWith("Enter a time", StringComparison.Ordinal));
+                Assert.False(closed);
+                Click(Find<PDButton>(editor, "In 1 Hour"));
+                Assert.True(Find<PDButton>(editor, "Save").IsEnabled);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public async Task FinishingAClosedRunLeavesTheNextEditorsDraftOpen()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(async () =>
+        {
+            var clock = new Clock();
+            var launches = new PendingLaunch();
+            using var store = new Store(new(null), Store.Mode.App, false, clock: clock, launcher: launches);
+            var first = new Reminder("ab000001", "First", clock.Now.Plus(3600), clock.Now, "user") { Action = ReminderAction.New };
+            var second = first with { Id = "ab000002", Title = "Second" };
+            store.Change(null, list => list.AddRange([first, second]));
+            var windows = new MainWindows(store, new Host());
+            try
+            {
+                windows.ShowEditor(new(first.Id));
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var (initial, editor) = CurrentEditor();
+                Click(Find<PDButton>(editor, "Run Now"));
+                Assert.Contains(first.Id, store.Launching);
+                Assert.False(Find<TextBox>(editor, "Title").IsEnabled);
+                initial.Close();
+
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                windows.ShowEditor(new(second.Id));
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var (replacement, fresh) = CurrentEditor();
+                Find<TextBox>(fresh, "Title").Text = "Unsaved title";
+                Assert.True(windows.HasUnsavedEditor);
+                launches.Finish.SetResult((null, ""));
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+
+                Assert.DoesNotContain(first.Id, store.Launching);
+                Assert.True(replacement.IsVisible);
+                Assert.Equal("Unsaved title", Find<TextBox>(fresh, "Title").Text);
+                Assert.True(windows.HasUnsavedEditor);
+            }
+            finally { windows.CloseAll(); }
+        });
+
+        static (Window, ReminderEditor) CurrentEditor()
+        {
+            var window = Assert.Single(Application.Current.Windows.OfType<Window>(), w => w.Content is ReminderEditor);
+            return (window, (ReminderEditor)window.Content);
+        }
+    }
+
+    private sealed class PendingLaunch : IAppLauncher
+    {
+        internal TaskCompletionSource<(string?, string)> Finish { get; } = new();
+        public bool IsInstalled(Launcher launcher) => true;
+        public Task<(string? Error, string Note)> Launch(Reminder reminder, LaunchRequest request) => Finish.Task;
+    }
+
+    [Fact]
+    public async Task SettingsRollbackIsInlineAndActivationReadsTheSavedValue()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await WpfHost.Run(() =>
+        {
+            using var home = new TestFolder();
+            var path = home["settings.json"];
+            var prefs = Prefs.File(path);
+            prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, true);
+            using var store = new Store(new(null), Store.Mode.App, false, prefs, new Clock());
+            var settings = new SettingsViews(store, new Host(), SettingsPage.Agents);
+            Layout(settings.Root, 810, 620);
+            var toggle = Find<CheckBox>(settings.Root, "Allow automatic runs");
+            using (var locked = System.IO.File.Open(path, System.IO.FileMode.Open, System.IO.FileAccess.ReadWrite, System.IO.FileShare.None))
+            {
+                Click(toggle);
+                Assert.True(toggle.IsChecked);
+                Assert.True(store.AllowsAutomaticRuns);
+                Assert.Contains(LiveFocus.Descendants(settings.Root).OfType<TextBlock>(),
+                    line => line.Visibility == Visibility.Visible && line.Text == "Couldn’t save this setting.");
+            }
+            prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, false);
+            settings.RefreshActivation();
+            Layout(settings.Root, 810, 620);
+            Assert.False(Find<CheckBox>(settings.Root, "Allow automatic runs").IsChecked);
         });
     }
 
@@ -157,9 +387,9 @@ public sealed class MainWindowsTests
     public async Task EditorFooterKeepsReminderActionsLeftAndSheetActionsRight()
     {
         if (!OperatingSystem.IsWindows()) return;
-        await WpfHost.Run(() =>
+        await WpfHost.Run(async () =>
         {
-            using var store = Fixtures.SampleStore(new Clock());
+            using var store = Fixtures.SampleStore(new Clock(), windows: new WpfHost.FakeClipboard());
             foreach (var width in new[] { 532.0, 665.0 })
             {
                 var editor = new ReminderEditor(store, new("7a3c9eb2"), _ => { });
@@ -174,12 +404,12 @@ public sealed class MainWindowsTests
                 Assert.Equal(width - 24, Bounds(save, editor).Right, 0);
                 Assert.Contains(LiveFocus.Descendants(copy).OfType<TextBlock>(), text => text.Text == PDGlyph.Copy);
 
-                store.CopyForAgent("7a3c9eb2", Store.CopyFeedback.Editor);
+                await store.CopyForAgent("7a3c9eb2", Store.CopyFeedback.Editor);
                 var copied = new ReminderEditor(store, new("7a3c9eb2"), _ => { });
                 Layout(copied, width, 650);
                 Assert.Contains(LiveFocus.Descendants(Find<PDButton>(copied, "Copied")).OfType<TextBlock>(),
                     text => text.Text == PDGlyph.Check);
-                store.CopyForAgent("7a3c9eb2", Store.CopyFeedback.Menu);
+                await store.CopyForAgent("7a3c9eb2", Store.CopyFeedback.Menu);
 
                 var closed = new ReminderEditor(store, new("6f2b8da1"), _ => { });
                 Layout(closed, width, 650);

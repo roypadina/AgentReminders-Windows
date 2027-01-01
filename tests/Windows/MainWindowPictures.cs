@@ -12,15 +12,15 @@ public sealed class MainWindowPictures
     public async Task MainStates()
     {
         if (!OperatingSystem.IsWindows()) return;
-        await WpfHost.Run(() =>
+        await WpfHost.Run(async () =>
         {
-            using var sample = Fixtures.AutomationStore(new Clock());
+            using var sample = Fixtures.AutomationStore(new Clock(), windows: new WpfHost.FakeClipboard());
             sample.Main.SetFilter(sample, MainFilter.All);
             sample.Main.SetGroup(sample, MainGroup.Session);
             sample.Change(null, list => list.Add(ReminderTestSupport.Sample("ab000001",
                 "בדיקת התזכורת בחלון הראשי — סקירת דוח הבדיקות והשלמת המשימות הפתוחות", sample.Now.Plus(900))));
             WpfHost.Save("main-window", () => MainPicture(sample), 820, 640);
-            sample.CopyForAgent("4d5e6f70");
+            await sample.CopyForAgent("4d5e6f70");
             WpfHost.Save("main-window-copied", () => MainPicture(sample), 820, 640);
             sample.Main.SetSearch(sample, "nothing-match");
             WpfHost.Save("main-window-no-results", () => MainPicture(sample), 740, 500);
@@ -45,12 +45,12 @@ public sealed class MainWindowPictures
     public async Task EditorSheets()
     {
         if (!OperatingSystem.IsWindows()) return;
-        await WpfHost.Run(() =>
+        await WpfHost.Run(async () =>
         {
-            using var store = Fixtures.AutomationStore(new Clock());
+            using var store = Fixtures.AutomationStore(new Clock(), windows: new WpfHost.FakeClipboard());
             WpfHost.Save("editor-new", () => Editor(), 665, 690);
             WpfHost.Save("editor", () => Editor("1a2b3c4d"), 665, 690);
-            store.CopyForAgent("1a2b3c4d", Store.CopyFeedback.Editor);
+            await store.CopyForAgent("1a2b3c4d", Store.CopyFeedback.Editor);
             WpfHost.Save("editor-copied", () => Editor("1a2b3c4d"), 665, 690);
             WpfHost.Save("editor-resume", () => Editor("7a3c9eb2", section: "Session"), 665, 690);
             WpfHost.Save("editor-remind", () => Editor("8b4daf03"), 665, 690);

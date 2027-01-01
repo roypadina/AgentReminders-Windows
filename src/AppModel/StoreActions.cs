@@ -113,7 +113,14 @@ internal sealed partial class Store
     }
 
     internal void OpenMain() => windows.OpenMain();
-    internal void CopyIDs(IEnumerable<string> ids) => windows.Copy(string.Join('\n', ids));
+    internal const string ClipboardBusy = "Couldn’t copy. Another program is holding the clipboard.";
+    internal string? ClipboardProblem { get; private set; }
+
+    internal async Task CopyIDs(IEnumerable<string> ids)
+    {
+        ClipboardProblem = await windows.Copy(string.Join('\n', ids)) ? null : ClipboardBusy;
+        NotifyChanged();
+    }
 
     internal string? Add(Reminder draft)
     {
@@ -162,11 +169,19 @@ internal sealed partial class Store
 
     internal bool CanCopyForAgent(string id) => Reminder(id) is not null && global::AgentReminders.CopyForAgent.Accepts(id);
 
-    internal bool CopyForAgent(string id, CopyFeedback feedback = CopyFeedback.Menu)
+    internal async Task<bool> CopyForAgent(string id, CopyFeedback feedback = CopyFeedback.Menu)
     {
         if (Reminder(id) is not { } r || global::AgentReminders.CopyForAgent.Prompt(r, Now, Binary, Calendar) is not { } prompt)
             return false;
-        windows.Copy(prompt);
+        if (!await windows.Copy(prompt))
+        {
+            (CopiedForAgent, Feedback, copyUntil) = (null, null, null);
+            if (feedback == CopyFeedback.Menu) ClipboardProblem = ClipboardBusy;
+            if (feedback == CopyFeedback.Popup) Panels.ShowNote("Couldn’t Copy", ClipboardBusy);
+            NotifyChanged();
+            return false;
+        }
+        ClipboardProblem = null;
         (CopiedForAgent, Feedback, copyUntil) = (id, feedback, clock.Now.Plus(2));
         Panels.Announce("Copied");
         Sync(handle: false);
@@ -182,20 +197,10 @@ internal sealed partial class Store
         if (path is not null) windows.ShowOutput(path);
     }
 
-    private string ReadSecret(string key)
+    private string? ReadSecret(string key)
     {
         try { return secrets.Get(key); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException) { return ""; }
-    }
-
-    internal bool SetPhoneSecret(string key, string value)
-    {
-        if (key is not (TokenKey or FallbackKey)) return false;
-        if (AppMode == Mode.App && !secrets.Set(key, value)) return false;
-        if (key == TokenKey) NtfyToken = value;
-        else NtfyFallbackURL = value;
-        Changed?.Invoke();
-        return true;
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException) { return null; }
     }
 
     private void Push(Reminder r, PhoneKind kind, Reminder? notice = null)

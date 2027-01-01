@@ -52,20 +52,20 @@ internal static class Fixtures
         ["4d5e6f70"] = new(LaunchError.SessionGone(SessionB).Message, LaunchError.SessionGone(SessionB)),
     };
 
-    internal static Store EmptyStore(IClock? clock = null, Prefs? prefs = null, string? file = null) =>
-        new(new ReminderStore(file), Store.Mode.Fixture, foreign: false, prefs, clock);
+    internal static Store EmptyStore(IClock? clock = null, Prefs? prefs = null, string? file = null, IWindows? windows = null) =>
+        new(new ReminderStore(file), Store.Mode.Fixture, foreign: false, prefs, clock, windows: windows);
 
-    internal static Store SampleStore(IClock? clock = null, Prefs? prefs = null, string? file = null)
+    internal static Store SampleStore(IClock? clock = null, Prefs? prefs = null, string? file = null, IWindows? windows = null)
     {
-        var store = EmptyStore(clock, prefs, file);
+        var store = EmptyStore(clock, prefs, file, windows);
         store.Change(null, list => list.AddRange(Reminders(store.Now, store.Calendar)));
         foreach (var (id, failure) in Failures) store.SetFixtureFailure(id, failure);
         return store;
     }
 
-    internal static Store AutomationStore(IClock? clock = null, bool allowed = true, string? file = null)
+    internal static Store AutomationStore(IClock? clock = null, bool allowed = true, string? file = null, IWindows? windows = null)
     {
-        var store = SampleStore(clock, Prefs.Memory((LaunchSettings.Key.AllowAutomaticRuns, allowed)), file);
+        var store = SampleStore(clock, Prefs.Memory((LaunchSettings.Key.AllowAutomaticRuns, allowed)), file, windows);
         var now = store.Now;
         var tomorrow = Remind.Option.Tomorrow.Date(now, store.Calendar).Since(now) / 60;
         Reminder Make(string id, string title, double minutes, ReminderAction action, string command = "", ValueList<LateRule>? rules = null, bool handled = false) =>

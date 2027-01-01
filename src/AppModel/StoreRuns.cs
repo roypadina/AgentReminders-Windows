@@ -2,17 +2,19 @@ namespace AgentReminders;
 
 internal sealed partial class Store
 {
-    internal Task<string?>? Run(string id, bool startNew = false)
+    internal Task<string?>? Run(string id, bool startNew = false, Reminder? expected = null)
     {
         if (ChangesOff || launching.Contains(id) || RunningAutomatically(id)) return null;
         Now = clock.Now;
         if (!Load(observe: started)) { Sync(handle: false); return null; }
+        if (expected is not null && Reminder(id) != expected) { Sync(handle: false); return null; }
         if (Reminder(id) is not { Status: ReminderStatus.Scheduled } r || r.Effective.Action == ReminderAction.Remind) return null;
         if (AppMode == Mode.App)
         {
             if (!r.NeedsHandling(Now)) return RunCore(r, startNew, automatic: false);
             // A click can reach a due card before a refused handling pass has been retried.
-            if (HandleManualFire(r) is { Status: ReminderStatus.Scheduled } ready)
+            if (HandleManualFire(r, expected) is { Status: ReminderStatus.Scheduled } ready &&
+                (expected is null || EditorModel.RunContent(ready.Effective) == EditorModel.RunContent(expected.Effective)))
                 return RunCore(ready, startNew, automatic: false);
             Sync(handle: false);
             return null;
@@ -22,7 +24,7 @@ internal sealed partial class Store
         return null;
     }
 
-    private Reminder? HandleManualFire(Reminder shown)
+    private Reminder? HandleManualFire(Reminder shown, Reminder? expected = null)
     {
         Reminder? handled = null;
         var saved = Change(null, list =>
@@ -30,6 +32,7 @@ internal sealed partial class Store
             var i = list.FindIndex(r => r.Id == shown.Id && r.DueAt == shown.DueAt && r.FireAt == shown.FireAt);
             if (i < 0) return;
             var current = list[i];
+            if (expected is not null && current != expected) return;
             var at = File.Path is null ? Now : Now.WholeSecond();
             if (current.NeedsHandling(at))
             {

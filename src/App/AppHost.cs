@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -28,6 +27,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
     internal bool IsEnding { get; private set; }
     internal Action? Ending { get; set; }
     internal bool IsLocked => wasLocked;
+    internal bool HasUnsavedEditor => windows?.HasUnsavedEditor == true;
     internal bool BusyForGuide => welcome?.IsVisible == true || tray?.IsOpen == true ||
         kit?.Cards.Entries().Count > 0 || app.Windows.OfType<Window>().Any(w => w.IsVisible && w.Owner is not null);
     internal bool BusyForCard => tray?.IsOpen == true || app.Windows.OfType<Window>().Any(w => w.IsVisible);
@@ -294,15 +294,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         });
     }
 
-    public void Copy(string text)
-    {
-        try { Clipboard.SetDataObject(text, copy: true); }
-        catch (ExternalException error)
-        {
-            EventLog.Error("app", "could not copy to the clipboard", error);
-            System.Media.SystemSounds.Beep.Play();
-        }
-    }
+    public Task<bool> Copy(string text) => ReminderEditor.Copy(text);
 
     internal static void Open(string url) => CleanUp.Try("could not open the link", () =>
     {

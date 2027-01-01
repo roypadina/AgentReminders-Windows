@@ -7,6 +7,13 @@ internal sealed class EditorModel
     private readonly Store store;
     private readonly EditorRequest request;
     private readonly Reminder opened;
+    private readonly Reminder? savedWhenOpened;
+    internal const string ReloadMessage = "The saved reminder changed while this editor was open.";
+    internal bool SavedChanged => savedWhenOpened is not null && Original != savedWhenOpened;
+    internal bool CanReload => SavedChanged && Original is not null && !Running;
+    internal bool Running { get; private set; }
+    internal Reminder? ShownLateAction => savedWhenOpened is { } r && RunContent(r) != RunContent(r.Effective) ? r.Effective : null;
+    internal static (ReminderAction Action, string Prompt, string Command) RunContent(Reminder r) => (r.Action, r.Prompt, r.Command);
     internal Reminder Draft { get; private set; }
     internal string? Refusal { get; private set; }
     internal ValueList<ClaudeSessions.RecentSession> Recents { get; }
@@ -21,7 +28,7 @@ internal sealed class EditorModel
     internal bool ShowAuto => Draft.Action != ReminderAction.Remind;
     internal bool Push => Draft.Push == true;
     internal bool CanAddRule => !ReadOnly && Draft.LateRules.Count < Reminder.MaxLateRules;
-    internal bool CanSave => !ReadOnly && !store.ChangesOff && Problems.Count == 0 && (request.ReminderID is null || Original is not null);
+    internal bool CanSave => !Running && !ReadOnly && !store.ChangesOff && Problems.Count == 0 && (request.ReminderID is null || Original is not null);
     internal ValueList<(Reminder.Field Field, string Message)> Problems =>
         (ShowFolder ? Draft : Draft with { Cwd = null }).Problems(Original?.DueAt == Draft.DueAt ? null : store.CurrentTime, store.Home);
 
@@ -39,7 +46,8 @@ internal sealed class EditorModel
         (this.store, this.request) = (store, request);
         var now = store.CurrentTime;
         var tomorrow = Remind.Option.Tomorrow.Date(now, store.Calendar);
-        var draft = Original ?? request.Template ?? new("", "", tomorrow, now, "user");
+        savedWhenOpened = Original;
+        var draft = savedWhenOpened ?? request.Template ?? new("", "", tomorrow, now, "user");
         if (request.Template is not null && draft.DueAt <= now) draft = draft with { DueAt = tomorrow };
         if (draft.Cwd is { } cwd) draft = draft with { Cwd = Look.Abbreviate(cwd, store.Home) };
         Draft = opened = draft;
@@ -48,7 +56,7 @@ internal sealed class EditorModel
 
     internal void Update(Func<Reminder, Reminder> edit)
     {
-        if (!ReadOnly) Draft = edit(Draft);
+        if (!ReadOnly && !Running) Draft = edit(Draft);
     }
 
     internal void Quick(Remind.Option option) => Update(r => r with { DueAt = option.Date(store.CurrentTime, store.Calendar) });
@@ -109,12 +117,13 @@ internal sealed class EditorModel
     {
         get
         {
-            if (Original is not { Status: ReminderStatus.Scheduled } r || r.Effective.Action == ReminderAction.Remind) return null;
+            if (savedWhenOpened is not { Status: ReminderStatus.Scheduled } r || r.Effective.Action == ReminderAction.Remind) return null;
+            if (SavedChanged) return new("Run Now", ActionKind.Run, Enabled: false, Tip: ReloadMessage);
             var button = NotificationContent.RunButton(store, r, prominent: false);
             return button with
             {
                 Label = button.Busy || r.State(store.Now) == ReminderState.Due ? button.Label : "Run Now",
-                Enabled = button.Enabled && !Dirty, Tip = Dirty ? "Save or undo your changes first" : Look.Context(r, store.Home),
+                Enabled = button.Enabled && !Dirty && !Running, Tip = Dirty ? "Save or undo your changes first" : Look.Context(r, store.Home),
             };
         }
     }
@@ -139,15 +148,26 @@ internal sealed class EditorModel
 
     internal async Task<bool> RunNow()
     {
-        if (RunButton?.Enabled != true || Original is not { } r) return false;
-        var task = store.Run(r.Id);
-        Refusal = task is null ? store.Failures.GetValueOrDefault(r.Id)?.Message ?? store.ChangeRefusal : await task;
-        return task is not null && Refusal is null;
+        if (RunButton?.Enabled != true || savedWhenOpened is not { } r) return false;
+        Running = true;
+        try
+        {
+            var task = store.Run(r.Id, expected: r);
+            Refusal = task is null ? store.Failures.GetValueOrDefault(r.Id)?.Message ?? store.ChangeRefusal : await task;
+            return task is not null && Refusal is null && !Dirty;
+        }
+        finally { Running = false; }
     }
 
     internal EditorRequest? Duplicate() => ReadOnly && !store.ChangesOff && Original is { } r ? new(Template: r) : null;
     internal bool Reopen() => ReadOnly && Original is { } r && store.Reopen([r.Id]);
-    internal bool CopyForAgent() => Original is { } r && store.CopyForAgent(r.Id, Store.CopyFeedback.Editor);
+    internal async Task<bool> CopyForAgent()
+    {
+        if (Original is not { } r) return false;
+        var copied = await store.CopyForAgent(r.Id, Store.CopyFeedback.Editor);
+        Refusal = copied ? null : Store.ClipboardBusy;
+        return copied;
+    }
 
     internal bool Save()
     {

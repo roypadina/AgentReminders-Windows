@@ -28,7 +28,7 @@ internal sealed class MainView : DockPanel
     private ValueList<ListGroup>? sections;
     private ValueList<FilterItem>? filters;
     private EmptyList? emptyState;
-    private (string? Problem, bool Copied) notices;
+    private (string? Problem, string? ClipboardProblem, bool Copied) notices;
     private bool filling, queued, searchFromModel;
     private int reveals;
 
@@ -130,7 +130,14 @@ internal sealed class MainView : DockPanel
         PreviewKeyDown += (_, e) =>
         {
             var key = e.Key == Key.System ? e.SystemKey : e.Key;
-            if (Press(key, Keyboard.Modifiers, List.IsKeyboardFocusWithin,
+            var modifiers = e.KeyboardDevice.Modifiers;
+            if (key == Key.F && modifiers == ModifierKeys.Control)
+            {
+                search.Focus();
+                e.Handled = true;
+                return;
+            }
+            if (Press(key, modifiers, List.IsKeyboardFocusWithin,
                 AgentRemindersApp.IsTextInput(Keyboard.FocusedElement as DependencyObject))) e.Handled = true;
         };
         Loaded += (_, _) => { store.Changed += Queue; Refresh(); };
@@ -277,13 +284,14 @@ internal sealed class MainView : DockPanel
 
     private void UpdateNotice()
     {
-        var next = (Problem: StatusPanelView.FileBanner(store),
+        var next = (Problem: StatusPanelView.FileBanner(store), store.ClipboardProblem,
             Copied: store.CopiedForAgent is not null && store.Feedback == Store.CopyFeedback.Menu);
         if (notices == next) return;
-        var announce = next.Problem != notices.Problem ? next.Problem : null;
+        var announce = next.ClipboardProblem != notices.ClipboardProblem ? next.ClipboardProblem : next.Problem != notices.Problem ? next.Problem : null;
         notices = next;
         notice.Child = V(6,
             next.Problem is null ? null : new PDBanner(next.Problem).Margin(10, 0, 10, 5),
+            next.ClipboardProblem is null ? null : new PDBanner(next.ClipboardProblem).Margin(10, 0, 10, 5),
             next.Copied ? new PDBanner(Store.CopyForAgentConfirmation, PDGlyph.Check, PDRole.Done).Margin(10, 0, 10, 5) : null);
         if (announce is not null) Announce(notice, announce);
     }

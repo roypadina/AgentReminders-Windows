@@ -13,6 +13,8 @@ internal sealed class MainWindows(Store store, IHostActions host) : IMainWindows
     private EditorRequest? pending;
     private bool closing, queued;
 
+    public bool HasUnsavedEditor => editor?.Content is ReminderEditor { HasUnsavedChanges: true };
+
     public void ShowMain(string? select = null)
     {
         if (closing) return;
@@ -70,12 +72,14 @@ internal sealed class MainWindows(Store store, IHostActions host) : IMainWindows
             }
 
             EditorRequest? duplicate = null;
+            PDWindow? window = null;
             var view = new ReminderEditor(store, next, replacement =>
             {
+                if (window is null || editor != window || !window.IsVisible) return;
                 duplicate = replacement;
-                editor?.Close();
+                window.Close();
             });
-            var window = new PDWindow(view.Heading, view, 665, 690)
+            window = new PDWindow(view.Heading, view, 665, 690)
             {
                 Owner = main, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             };
