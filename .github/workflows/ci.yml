@@ -45,7 +45,8 @@ jobs:
         run: dotnet run --project tests/Core --no-build
 
       - name: App model tests
-        if: ${{ !cancelled() }}
+        # A project without tests counts as failed.
+        if: ${{ !cancelled() && hashFiles('tests/AppModel/*.cs') != '' }}
         run: dotnet run --project tests/AppModel --no-build
 
       - name: Windows tests and pictures

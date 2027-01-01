@@ -100,8 +100,6 @@ public sealed class CopyForAgentTests
     [Fact]
     public void CopyVectors()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "vectors", "copy.json");
-        Assert.SkipUnless(File.Exists(path), "The Swift copy vectors have not been added to the reference submodule.");
         Vector.Each("copy", vector =>
         {
             var input = Json.Object(vector.Input);
