@@ -20,7 +20,7 @@ internal sealed class EditorModel
     // What the editor shows, without the app's own notes on it: coming due or an agent's mark is no change here.
     private static (Reminder, (ReminderAction, string, string)) Shown(Reminder r) => (r.ClearAgentMarks() with
     {
-        HandledAt = null, LastRunAt = null, LastRunFor = null, ExitStatus = null, LaunchedAt = null, LaunchedSessionID = null, AutomaticRunAt = null,
+        HandledAt = null, LastRunAt = null, LastRunFor = null, RanTimes = [], ExitStatus = null, LaunchedAt = null, LaunchedSessionID = null, AutomaticRunAt = null,
     }, RunContent(r.Effective));
     internal Reminder Draft { get; private set; }
     private string? refusal;
@@ -53,7 +53,9 @@ internal sealed class EditorModel
         {
             var original = Original;
             var candidate = original is null ? ForAction(Draft) : Merge(opened, Draft, original, openedRecord);
-            return candidate.Problems(original?.DueAt == candidate.DueAt ? null : store.CurrentTime, store.Home, checkUnusedFolder: false, FolderExists);
+            if (original is not null) candidate = candidate with { DueAt = candidate.DueAt.WholeSecond() };
+            return candidate.Problems(original?.DueAt.WholeSecond() == candidate.DueAt ? null : store.CurrentTime,
+                store.Home, checkUnusedFolder: false, FolderExists);
         }
     }
 

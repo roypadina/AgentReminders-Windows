@@ -121,11 +121,11 @@ internal static partial class CLI
         IReadOnlyList<string> args, ReminderStore store, IReadOnlyDictionary<string, string> env, DateTimeOffset now,
         Func<bool>? appRunning = null, Func<Launcher, bool>? installed = null, Func<LaunchSettings?>? settings = null,
         string version = "", Func<byte[]>? stdin = null, ICliLaunch? launch = null,
-        string? currentDirectory = null, TimeZoneInfo? calendar = null, CultureInfo? culture = null)
+        string? currentDirectory = null, TimeZoneInfo? calendar = null, CultureInfo? culture = null, IClock? clock = null)
     {
         var context = new Context(store, env, now, appRunning ?? (() => false), installed ?? (_ => true),
             settings ?? (() => new LaunchSettings()), version, stdin ?? (() => []), launch, currentDirectory ?? Environment.CurrentDirectory,
-            calendar ?? TimeZoneInfo.Local, culture ?? CultureInfo.CurrentCulture);
+            calendar ?? TimeZoneInfo.Local, culture ?? CultureInfo.CurrentCulture, clock);
         (string Output, string Error, int Status) result;
         try { result = (context.Dispatch(args), "", 0); }
         catch (Usage e) { result = ("", $"agent-reminders: {e.Message} (see agent-reminders --help)", 2); }
@@ -189,7 +189,7 @@ internal static partial class CLI
 
     private sealed partial class Context(ReminderStore store, IReadOnlyDictionary<string, string> env, DateTimeOffset now,
         Func<bool> appRunning, Func<Launcher, bool> installed, Func<LaunchSettings?> settings, string version,
-        Func<byte[]> stdin, ICliLaunch? launch, string currentDirectory, TimeZoneInfo calendar, CultureInfo culture)
+        Func<byte[]> stdin, ICliLaunch? launch, string currentDirectory, TimeZoneInfo calendar, CultureInfo culture, IClock? clock)
     {
         private readonly Lazy<LaunchSettings?> settingsSnapshot = new(settings);
         private bool mutating;
@@ -419,7 +419,7 @@ internal static partial class CLI
                 if (r.Status != ReminderStatus.Scheduled) throw new Failure($"{r.Id}: {Reminder.Refusal.NotScheduled(r.Status).Message}");
                 var changed = Apply(o, r, adding: false, prompt, command);
                 Reminder edited;
-                try { edited = r.Edited(_ => changed, o.Has("in") || o.Has("at") ? now : null, Home); }
+                try { edited = r.Edited(_ => changed, clock?.Now ?? now, Home, hasRunClaim: old => store.HasRunClaim(old)); }
                 catch (Reminder.Refusal e) { throw new Usage(e.Message); }
                 file.Reminders = file.Reminders.SetItem(i, edited);
                 return edited;
@@ -742,7 +742,8 @@ internal static partial class CLI
                 due = rule.Schedule.Next(start?.Plus(-1) ?? now, calendar) ?? throw new Usage($"--cron {rule.Schedule.Text} never matches");
             else if (start is { } at) due = at;
             else if (adding && series?.Next(now, now, calendar) is { } first) due = first;
-            if (series?.Until is { } end && due > end) throw new Usage("the first one is after --until");
+            if (series?.Until is { } end && (adding ? due : due.WholeSecond()) > end)
+                throw new Usage("the first one is after --until");
             return r with { Repeating = series, DueAt = due };
         }
 

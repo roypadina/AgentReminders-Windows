@@ -63,7 +63,7 @@ internal sealed partial class Store
             // Marked on disk before it starts: if the app ends meanwhile, its planned time must not run again by itself.
             // Also without automatic runs: they can be turned on while it runs.
             var token = System.Text.Encoding.UTF8.GetBytes(runID);
-            if (ClaimPath(r) is { } path && !Files.Claim(path, token) && !(Files.Read(path, TimeSpan.Zero) is { } before && Started(path, before)))
+            if (File.ClaimPath(r) is { } path && !Files.Claim(path, token) && !(Files.Read(path, TimeSpan.Zero) is { } before && Started(path, before)))
                 Files.Write(path, token); // the interrupted run that is tried again had not started
         }
         catch (Exception error) when (PreferenceProblem(error))
@@ -122,6 +122,10 @@ internal sealed partial class Store
     private readonly Dictionary<string, Reminder> running = [];
     private readonly HashSet<(string, DateTimeOffset, DateTimeOffset)> ran = []; // the fires that had a run: Undo may bring one back
     private static (string, DateTimeOffset, DateTimeOffset) RunFire(Reminder r) => (r.Id, r.DueAt, r.FireAt);
+
+    private bool HasRunAtPlannedTime(Reminder r) =>
+        running.GetValueOrDefault(r.Id)?.DueAt == r.DueAt ||
+        ran.Contains((r.Id, r.DueAt, r.DueAt)) || File.HasRunClaim(r, spentClaims);
 
     private bool IsUnmarkedRun(Reminder r) =>
         r.Status == ReminderStatus.Scheduled && !(r.HandledAt >= r.FireAt) && ran.Contains(RunFire(r));
@@ -258,6 +262,14 @@ internal sealed partial class Store
     private static (ReminderAction, AgentKind, string?, string?, string, string, string?, bool) ActionFields(Reminder r) =>
         (r.Action, r.Agent, r.SessionID, r.Cwd, r.Prompt, r.Command, r.ConfigDir, r.CloseWhenDone);
 
+    private Reminder RollRestored(Reminder r, DateTimeOffset at)
+    {
+        var rolled = r.Roll(at, Calendar);
+        return rolled.NeedsHandling(at) &&
+            rolled.HandlingAt(at.Since(rolled.FireAt), allowed: true) != global::AgentReminders.Reminder.Handling.Expire
+            ? rolled with { HandledAt = at } : rolled;
+    }
+
     private bool SaveRunResult(RunResult result)
     {
         var (notice, session, start, end, auto, status, failure, error, log, warning) = result;
@@ -274,12 +286,25 @@ internal sealed partial class Store
             if (i < 0) return;
             var current = list[i];
             push = current.Push == true;
-            if (!SameFire(current, notice) || !SameAction(current, notice))
+            var sameFire = SameFire(current, notice);
+            if (sameFire && current.Status != ReminderStatus.Scheduled && start < notice.FireAt && failure is null)
+                list[i] = current = MarkRun(current);
+            if (!sameFire || !SameAction(current, notice))
             {
                 changedAction = true;
-                // A run of this fire uses one of its times. The edit still waits for a click.
-                if (result.CountsForFire && current.Status == ReminderStatus.Scheduled && SameFire(current, notice))
-                    list[i] = MarkRun(current);
+                // Keep earlier history until the scheduler has checked the slot it rolls onto.
+                if (result.CountsForFire && current.DueAt != notice.DueAt && notice.DueAt > end)
+                    list[i] = current.RememberRun(notice, now: null, claimed: true);
+                if (result.CountsForFire && !sameFire && notice.FireAt == notice.DueAt && current.DueAt == notice.DueAt)
+                    list[i] = current with { LastRunFor = notice.FireAt };
+                if (current.Status == ReminderStatus.Scheduled && sameFire)
+                {
+                    var marked = result.CountsForFire ? MarkRun(current) : current;
+                    // Undo let the earlier action finish before rolling to the slot already due at Undo.
+                    if (current.HandledAt is { } at && at > (notice.HandledAt ?? notice.FireAt) && marked.NeedsRoll(at, Calendar))
+                        marked = RollRestored(marked, at);
+                    list[i] = marked;
+                }
                 return;
             }
             stillScheduled = current.Status == ReminderStatus.Scheduled;

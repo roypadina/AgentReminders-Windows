@@ -17,6 +17,7 @@ internal sealed partial class Store
         var stale = false;
         var wanted = ids.ToHashSet(StringComparer.Ordinal);
         var changed = new List<Reminder>();
+        var successors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!Commit(undo, list =>
         {
             // The file may have changed again after the UI checked the click.
@@ -36,8 +37,8 @@ internal sealed partial class Store
                 }
                 catch (global::AgentReminders.Reminder.Refusal) { }
             }
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id));
-        }, resync: false))
+            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id), successors);
+        }, resync: false, successors))
         {
             ShowBusyAction();
             Sync(handle: false);
@@ -164,7 +165,7 @@ internal sealed partial class Store
             {
                 Id = id, CreatedAt = Now.WholeSecond(), CreatedBy = "user", Status = ReminderStatus.Scheduled,
                 SnoozedUntil = null, ClosedAt = null, ClosedBy = "", LaunchedAt = null, LaunchedSessionID = null,
-                HandledAt = null, LastRunAt = null, LastRunFor = null, ExitStatus = null,
+                HandledAt = null, LastRunAt = null, LastRunFor = null, RanTimes = [], ExitStatus = null,
             });
         });
         if (!saved || id is null) return null;
@@ -186,7 +187,7 @@ internal sealed partial class Store
             try
             {
                 var old = list[i];
-                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false, folderExists);
+                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false, folderExists, HasRunAtPlannedTime);
                 if (old.DueAt != list[i].DueAt) moved = old;
             }
             catch (global::AgentReminders.Reminder.Refusal refusal) { problem = refusal.Message; }

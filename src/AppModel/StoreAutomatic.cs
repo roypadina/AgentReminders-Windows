@@ -1,4 +1,5 @@
 using System.Text;
+using static AgentReminders.ReminderStore;
 
 namespace AgentReminders;
 
@@ -20,30 +21,12 @@ internal sealed partial class Store
 
     private static bool SameFire(Reminder a, Reminder b) => a.Id == b.Id && a.DueAt == b.DueAt && a.FireAt == b.FireAt;
 
-    private string? ClaimPath(Reminder r) => File.RunsDirectory is { } folder &&
-        global::AgentReminders.Reminder.LogName(r.Id, r.FireAt) is not null
-        ? Path.Combine(folder, FormattableString.Invariant($"auto-{Path.GetFileName(File.Path)}-{r.Id}-{r.DueAt.UtcTicks}-{r.FireAt.UtcTicks}.claim"))
-        : null;
-
-    private static string PlannedTime(string claim) => claim[..claim.LastIndexOf('-')];
-
-    /// <summary>The claims by planned time, whichever snooze of it they were for. Throws when the folder cannot be listed.</summary>
-    private static ILookup<string, string> ClaimsByTime(string folder)
-    {
-        string[] files;
-        try { files = Directory.GetFiles(folder, "auto-*.claim"); }
-        catch (DirectoryNotFoundException) { files = []; }
-        // An earlier version ended the name with the planned time.
-        return files.SelectMany(file => new[] { (Time: PlannedTime(file), file), (Time: file[..^".claim".Length], file) })
-            .ToLookup(entry => entry.Time, entry => entry.file, StringComparer.Ordinal);
-    }
-
     private void ReleaseTimes(params IEnumerable<Reminder> notices)
     {
         ILookup<string, string>? claims = null;
         foreach (var notice in notices)
         {
-            if (ClaimPath(notice) is not { } path) continue;
+            if (File.ClaimPath(notice) is not { } path) continue;
             try { claims ??= ClaimsByTime(Path.GetDirectoryName(path)!); }
             catch (Exception error) when (PreferenceProblem(error)) { }
             foreach (var file in claims?[PlannedTime(path)] ?? [path]) DeleteClaim(file);
@@ -62,12 +45,12 @@ internal sealed partial class Store
         System.IO.File.Exists(AgentRun.StartedPath(Path.GetDirectoryName(path)!, token));
 
     /// <summary>False: this planned time was claimed or started before. Throws when that cannot be told; then nothing may run by itself.</summary>
-    private bool TakeClaim(Reminder r, string runID) => ClaimPath(r) is not { } path ||
+    private bool TakeClaim(Reminder r, string runID) => File.ClaimPath(r) is not { } path ||
         !StartedEarlier(path, ClaimsByTime(Path.GetDirectoryName(path)!)) && Files.Claim(path, Encoding.UTF8.GetBytes(runID));
 
     private void ReleaseClaim(Reminder notice)
     {
-        if (ClaimPath(notice) is { } path) DeleteClaim(path);
+        if (File.ClaimPath(notice) is { } path) DeleteClaim(path);
     }
 
     // A claim that cannot be deleted now is no sign of an interrupted run; the next tick tries again.
@@ -95,7 +78,7 @@ internal sealed partial class Store
         foreach (var r in Reminders)
         {
             if (r.Status != ReminderStatus.Scheduled || launching.Contains(r.Id) || WaitingForTurn(r) ||
-                (r.HandledAt is null && r.State(Now) != ReminderState.Due) || ClaimPath(r) is not { } path || spentClaims.Contains(path)) continue;
+                (r.HandledAt is null && r.State(Now) != ReminderState.Due) || File.ClaimPath(r) is not { } path || spentClaims.Contains(path)) continue;
             // Snoozing an interruption already shown here leaves the decision to retry with the user.
             if (interrupted.TryGetValue(r.Id, out var old) && !SameFire(r, old))
             {
@@ -154,8 +137,22 @@ internal sealed partial class Store
                 // An outside edit may have brought a completed fire back. Count it before rolling,
                 // and keep any fire reached by a roll out of the allocation pass too.
                 MarkKnownRuns(list);
+                for (var i = 0; i < list.Count; i++)
+                {
+                    var r = list[i];
+                    // Undo recorded the time it deferred the roll while this claim was still running.
+                    if (interrupted.TryGetValue(r.Id, out var cut) && SameFire(r, cut) &&
+                        r.HandledAt is { } restoredAt && restoredAt <= at && r.NeedsRoll(restoredAt, Calendar) && !Excluded(r))
+                        list[i] = RollRestored(r, restoredAt);
+                }
                 plan = global::AgentReminders.Reminder.HandleDue(list, at, automatic, calendar: Calendar,
                     exclude: r => Excluded(r) || IsUnmarkedRun(r));
+                for (var i = 0; i < list.Count; i++)
+                {
+                    var r = list[i];
+                    if (r.RanTimes.Count != 0 && pending.Any(old => old.Id == r.Id && old.DueAt < r.DueAt))
+                        list[i] = r with { RanTimes = r.RanTimes.RemoveAll(time => time <= at) };
+                }
                 foreach (var id in plan.Runs)
                 {
                     var r = list.First(r => r.Id == id);
@@ -250,7 +247,7 @@ internal sealed partial class Store
             var r = Reminder(claim.Notice.Id);
             return !disposed && r is not null && SameFire(r, claim.Notice) && r.State(at) == ReminderState.Due &&
                 r.HandlingAt(at.Since(r.FireAt), AllowsAutomaticRuns) == global::AgentReminders.Reminder.Handling.Run &&
-                !r.NeedsRoll(at, Calendar) && r.Notes == prepared.Notes &&
+                !r.NeedsRoll(at, Calendar) && r.LastRunFor != r.FireAt && r.Notes == prepared.Notes &&
                 !WaitsForClick(r.Applying(r.LateRule(at.Since(r.FireAt)))) && SameAction(r with { HandledAt = at }, prepared);
         }
     }
@@ -289,12 +286,12 @@ internal sealed partial class Store
             if (r.FireAt > at)
             {
                 // The clock went back. Only this claim can have handled this time, so it waits for it again.
-                list[i] = r with { HandledAt = null };
+                if (r.LastRunFor != r.FireAt) list[i] = r with { HandledAt = null };
                 return;
             }
             // A turn that missed its next slot runs for the newest one.
             if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
-            if (ran.Contains(RunFire(r)))
+            if (r.LastRunFor == r.FireAt || ran.Contains(RunFire(r)))
             {
                 list[i] = panel = MarkRun(r);
                 return;

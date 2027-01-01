@@ -23,6 +23,27 @@ public sealed class StoreTests
         Assert.Contains("\"dueAt\" : \"2027-01-15T09:00:00Z\"", json, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData(""","ranTimes":["bad date",null,"2027-01-15T09:00:00Z",42]""")]
+    public void KeepsTheReadableRunTimesOnSave(string history)
+    {
+        using var dir = new TestFolder();
+        const string before = """{"version":1,"reminders":[{"id":"abcd0001","title":"Example","dueAt":"2027-01-15T10:00:00Z" """;
+        var path = dir.Write(before + history + "}]}", "reminders.json");
+        var store = new ReminderStore(path, repair: false);
+        store.Mutate(file => file.Reminders = [Assert.Single(file.Reminders) with { Title = "Edited" }]);
+        Assert.Null(store.Failure);
+        var row = Assert.Single(store.Load().Reminders);
+        Assert.Equal("Edited", row.Title);
+        if (history.Length == 0)
+        {
+            Assert.Empty(row.RanTimes);
+            Assert.DoesNotContain("ranTimes", dir.Text("reminders.json"), StringComparison.Ordinal);
+        }
+        else Assert.Equal(T0.Plus(3600), Assert.Single(row.RanTimes));
+    }
+
     [Fact]
     public void OwnerOnlyPermissions()
     {

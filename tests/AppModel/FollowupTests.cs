@@ -682,9 +682,13 @@ public sealed class FollowupTests
     [Fact]
     public async Task NoOrderOfActionsRunsAPlannedTimeTwice()
     {
-        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 12, 13, 14, 14, 15, 15];
-        var (byItself, undone, movedBack) = (0, 0, 0);
-        for (var seed = 0; seed < 200; seed++)
+        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 11, 12, 13, 14, 14, 15, 15, 16, 16, 17];
+        // Exercise the completed move/restart/return case even when the random suffix never brings it about.
+        int[] regression = [0, 1, 8, 12, 15, 11];
+        var (byItself, undone, movedBackAfterRestart) = (0, 0, 0);
+        var (closedDuringRun, reopened, crashedAfterUndo) = (0, 0, 0);
+        var seeds = int.TryParse(Environment.GetEnvironmentVariable("RUN_ONCE_SEEDS"), out var count) ? count : 200;
+        for (var seed = 0; seed < seeds; seed++)
         {
             var random = new Random(seed);
             using var folder = new TestFolder();
@@ -719,19 +723,23 @@ public sealed class FollowupTests
             };
             var row = Row(folder, clock) with { DueAt = clock.Now.Plus(60) };
             var dueDates = new SortedSet<DateTimeOffset> { row.DueAt };
+            var restarted = false;
             var file = Seed(folder, row, Row(folder, clock, "bbbb2222") with { DueAt = clock.Now.Plus(random.Next(20, 400)) });
             var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
             store.Start();
             for (var step = 0; step < 40 && wrong is null; step++)
             {
                 var launches = fake.Launches.Count;
-                var action = often[random.Next(often.Length)];
-                story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other", "auto", "move back" }[action]);
+                var replay = seed == 0 && step < regression.Length;
+                var action = replay ? regression[step] : often[random.Next(often.Length)];
+                story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other", "auto", "move back", "reopen", "undo and crash" }[action]);
                 switch (action)
                 {
                     case 0: _ = store.Run(row.Id, shown: store.Reminder(row.Id)); break;
                     case 1:
-                        if (store.Save(row.Id, r => r with { DueAt = clock.Now.Plus(random.Next(1, 200)) }) is null &&
+                        var newTime = clock.Now.Plus(random.Next(1, 200));
+                        while (dueDates.Contains(newTime)) newTime = newTime.Plus(1);
+                        if (store.Save(row.Id, r => r with { DueAt = newTime }) is null &&
                             store.Reminder(row.Id) is { } moved)
                         {
                             dueDates.Add(moved.DueAt);
@@ -745,14 +753,21 @@ public sealed class FollowupTests
                         var back = earlier[random.Next(earlier.Length)];
                         if (store.Save(row.Id, r => r with { DueAt = back }) is null)
                         {
-                            movedBack++;
+                            if (restarted && ran.Contains((back, back))) movedBackAfterRestart++;
                             story.Add($"to {back:HH:mm:ss}");
                         }
                         break;
                     case 2: store.Save(row.Id, r => r with { Prompt = $"Prompt {step}" }); break;
                     case 3: store.Delete([row.Id]); break;
-                    case 4: store.Close([row.Id], ReminderStatus.Dismissed); break;
-                    case 5: store.Close([row.Id], ReminderStatus.Done); break;
+                    case 4 or 5:
+                        var closingDuringRun = now is not null;
+                        if (store.Close([row.Id], action == 4 ? ReminderStatus.Dismissed : ReminderStatus.Done) && closingDuringRun)
+                            closedDuringRun++;
+                        break;
+                    case 16:
+                        if (store.Reminder(row.Id) is { Status: not ReminderStatus.Scheduled } closed && store.ReopenShown([closed]))
+                            reopened++;
+                        break;
                     case 6 or 7:
                         var before = store.Reminder(row.Id);
                         var active = now;
@@ -800,15 +815,22 @@ public sealed class FollowupTests
                     case 10: store.Snooze([row.Id], clock.Now.Plus(random.Next(10, 90))); break;
                     case 14: store.Save(row.Id, r => r with { Auto = !r.Auto }); break;
                     case 13: other?.TrySetResult((null, "")); for (var i = 0; i < 20; i++) await Task.Yield(); break;
-                    case 11: clock.Now = clock.Now.Plus(random.Next(1, 90)); store.Tick(); break;
-                    default:
+                    case 11:
+                        clock.Now = (replay ? row.DueAt : clock.Now).Plus(random.Next(1, 90));
+                        store.Tick();
+                        break;
+                    case 17:
+                        if (now is null) break;
+                        var beforeUndo = store.Reminder(row.Id);
+                        store.Undo();
+                        if (launches != fake.Launches.Count) wrong = "launched by Undo";
+                        if (store.Reminder(row.Id) != beforeUndo) crashedAfterUndo++;
+                        goto case 12;
+                    case 12:
                         store.Dispose(); // what ran now never gets an answer, and nobody knows how far it came
                         if (now is { } cut) lost.Add((cut.DueAt, cut.FireAt));
-                        // Only the fire currently on disk can carry a completed run across restart.
-                        var saved = store.Reminder(row.Id);
-                        ran.RemoveWhere(fire => saved is not { Status: ReminderStatus.Scheduled } ||
-                            fire != (saved.DueAt, saved.FireAt));
                         (now, gate) = (null, new());
+                        restarted = true;
                         store = fake.Store(new(file.Path, lockWait: TimeSpan.Zero), clock, prefs: On(), home: folder.Path);
                         store.Start();
                         break;
@@ -817,6 +839,7 @@ public sealed class FollowupTests
             store.Dispose();
             Assert.True(wrong is null, $"{wrong}, seed {seed}: {string.Join(", ", story)}");
         }
-        Assert.True(byItself > 50 && undone > 500 && movedBack > 0, $"{byItself} {undone} {movedBack}");
+        Assert.True(byItself > 50 && undone > 500 && movedBackAfterRestart > 0, $"{byItself} {undone} {movedBackAfterRestart}");
+        Assert.True(closedDuringRun > 0 && reopened > 0 && crashedAfterUndo > 0, $"{closedDuringRun} {reopened} {crashedAfterUndo}");
     }
 }

@@ -305,14 +305,17 @@ internal sealed partial class Store : IDisposable
 
     private void ClearBusy() => (busyMisses, busyMutation) = (0, false);
 
-    internal bool Change(string? undo, Action<List<Reminder>> body, bool resync = true) =>
-        Commit(undo, list =>
+    internal bool Change(string? undo, Action<List<Reminder>> body, bool resync = true)
+    {
+        Dictionary<string, string>? successors = undo is null ? null : [];
+        return Commit(undo, list =>
         {
             body(list);
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id));
-        }, resync);
+            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id), successors);
+        }, resync, successors);
+    }
 
-    private bool Commit(string? undo, Action<List<Reminder>> body, bool resync)
+    private bool Commit(string? undo, Action<List<Reminder>> body, bool resync, Dictionary<string, string>? successors = null)
     {
         if (ChangesOff) return false;
         Now = clock.Now;
@@ -337,12 +340,12 @@ internal sealed partial class Store : IDisposable
             return false;
         }
         Reminders = saved;
-        if (records is { Count: > 0 } && undo is not null) RegisterUndo(records, undo);
+        if (records is { Count: > 0 } && undo is not null) RegisterUndo(records, undo, successors);
         if (resync) Sync();
         return true;
     }
 
-    private void RegisterUndo(Dictionary<string, Reminder?> records, string name)
+    private void RegisterUndo(Dictionary<string, Reminder?> records, string name, Dictionary<string, string>? successors)
     {
         var expected = records.Keys.ToDictionary(id => id, id => OnDisk(Reminder(id)), StringComparer.Ordinal);
         revision++;
@@ -350,13 +353,33 @@ internal sealed partial class Store : IDisposable
         {
             Dictionary<string, Reminder?>? opposite = null;
             var ranAlready = new List<string>();
+            var refusal = "a reminder changed elsewhere";
             if (!Commit(null, list =>
             {
                 if (expected.Any(entry => !Unchanged(list.FirstOrDefault(r => r.Id == entry.Key), entry.Value, records[entry.Key]))) return;
-                opposite = global::AgentReminders.Reminder.Swap(list, records, keepRunState: false);
+                if (records.Values.Any(r => r?.Repeating is not null) &&
+                    records.Any(entry => entry.Value is null && launching.Contains(entry.Key)))
+                {
+                    refusal = "a reminder is still running";
+                    UndoManager.Retry();
+                    return;
+                }
+                var restoring = successors is { Count: > 0 } ? new(records, StringComparer.Ordinal) : records;
+                foreach (var child in list)
+                    if (successors?.TryGetValue(child.Id, out var parentID) == true &&
+                        records.TryGetValue(child.Id, out var back) && back is null && restoring.GetValueOrDefault(parentID) is { } parent)
+                        restoring[parentID] = parent.KeepingRunTimes(child).RememberRun(child, now: null);
+                opposite = global::AgentReminders.Reminder.Swap(list, restoring, keepRunState: false);
                 for (var i = 0; i < list.Count; i++)
                 {
                     if (!opposite.TryGetValue(list[i].Id, out var current)) continue;
+                    if (current is not null)
+                    {
+                        list[i] = list[i].KeepingRunTimes(current);
+                        if (current.DueAt != list[i].DueAt)
+                            list[i] = list[i].RememberRun(current, Now,
+                                current.DueAt > Now && HasRunAtPlannedTime(current)).RecallRun();
+                    }
                     if (current is not null && current != expected[current.Id] && SameFire(list[i], current))
                     {
                         list[i] = list[i] with { HandledAt = current.HandledAt, LastRunFor = current.LastRunFor };
@@ -376,11 +399,11 @@ internal sealed partial class Store : IDisposable
                 return;
             }
             ranAlready.ForEach(DropTurns);
-            if (opposite is { Count: > 0 }) RegisterUndo(opposite, name);
+            if (opposite is { Count: > 0 }) RegisterUndo(opposite, name, successors);
             else
             {
                 UndoLine = null;
-                UndoRefusal = $"Could not {UndoManager.CurrentAction}: a reminder changed elsewhere.";
+                UndoRefusal = $"Could not {UndoManager.CurrentAction}: {refusal}.";
                 undoRevision = ++revision;
                 undoUntil = Now.Plus(10);
             }
@@ -393,8 +416,9 @@ internal sealed partial class Store : IDisposable
     {
         if (current == expected) return true;
         if (current is null || expected is null) return false;
-        if (SameFire(current, expected) && current.LastRunFor == current.FireAt && ran.Contains(RunFire(current)))
-            expected = MarkRun(expected);
+        expected = expected with { RanTimes = current.RanTimes };
+        if (SameFire(current, expected) && current.LastRunFor is { } fire && ran.Contains((current.Id, current.DueAt, fire)))
+            expected = fire == current.FireAt ? MarkRun(expected) : expected with { LastRunFor = fire };
         return current == expected ||
             back is not null && back.Status == current.Status && SameFire(back, current) && current == expected with
         {
@@ -407,24 +431,31 @@ internal sealed partial class Store : IDisposable
     private Reminder BroughtBack(Reminder r, Reminder? current, List<string> ranAlready)
     {
         var active = running.GetValueOrDefault(r.Id);
-        bool InFlight() => active is not null && SameFire(active, r) && SameAction(active, r);
-        bool Ran() => ran.Contains(RunFire(r));
+        var sameFireRunning = active is not null && SameFire(active, r);
+        bool Ran() => r.LastRunFor == r.FireAt || ran.Contains(RunFire(r));
         // An in-flight run may still fail to start. Its result will decide what counts.
-        if (r.Status != ReminderStatus.Scheduled || InFlight()) return r;
+        if (r.Status != ReminderStatus.Scheduled || sameFireRunning && SameAction(active!, r)) return r;
         if (Ran()) r = MarkRun(r); // the count matters if it rolls below
         // A running automatic action still occupies its queue entry until its result.
-        var waiting = (active is null || !SameFire(active, r)) && WaitingForTurn(r);
+        var waiting = !sameFireRunning && WaitingForTurn(r);
         if (current?.Status == ReminderStatus.Scheduled && SameFire(current, r) && SameAction(current, r) ||
             waiting && !Ran()) return r;
         var at = File.Path is null ? Now : Now.WholeSecond();
-        if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
-        if (InFlight()) return r;
+        if (r.NeedsRoll(at, Calendar))
+        {
+            // The run result counts against this slot before the restored action rolls.
+            if (sameFireRunning) return r with { HandledAt = at };
+            r = r.Roll(at, Calendar);
+        }
         if (Ran())
         {
             ranAlready.Add(r.Id);
             return MarkRun(r);
         }
-        return r.NeedsHandling(at) && r.HandlingAt(at.Since(r.FireAt), allowed: true) == global::AgentReminders.Reminder.Handling.Run
+        if (!r.NeedsHandling(at)) return r;
+        var handling = r.HandlingAt(at.Since(r.FireAt), allowed: true);
+        return handling == global::AgentReminders.Reminder.Handling.Run ||
+            handling == global::AgentReminders.Reminder.Handling.Panel && active is not null
             ? r with { HandledAt = at } : r;
     }
 

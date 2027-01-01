@@ -32,6 +32,32 @@ internal sealed class ReminderStore
     private string? Folder => System.IO.Path.GetDirectoryName(Path);
     internal string? RunsDirectory => Folder is { } folder ? System.IO.Path.Combine(folder, "runs") : null;
 
+    internal string? ClaimPath(Reminder r) => RunsDirectory is { } folder &&
+        Reminder.LogName(r.Id, r.FireAt) is not null
+        ? System.IO.Path.Combine(folder, FormattableString.Invariant($"auto-{System.IO.Path.GetFileName(Path)}-{r.Id}-{r.DueAt.UtcTicks}-{r.FireAt.UtcTicks}.claim"))
+        : null;
+
+    internal static string PlannedTime(string claim) => claim[..claim.LastIndexOf('-')];
+
+    /// <summary>The claims by planned time, whichever snooze of it they were for. Throws when the folder cannot be listed.</summary>
+    internal static ILookup<string, string> ClaimsByTime(string folder)
+    {
+        string[] files;
+        try { files = Directory.GetFiles(folder, "auto-*.claim"); }
+        catch (DirectoryNotFoundException) { files = []; }
+        // An earlier version ended the name with the planned time.
+        return files.SelectMany(file => new[] { (Time: PlannedTime(file), file), (Time: file[..^".claim".Length], file) })
+            .ToLookup(entry => entry.Time, entry => entry.file, StringComparer.Ordinal);
+    }
+
+    /// <summary>For a move before its time, a claim may belong to a run that is still starting or was cut off.</summary>
+    internal bool HasRunClaim(Reminder r, IReadOnlySet<string>? spent = null)
+    {
+        if (ClaimPath(r) is not { } path) return false;
+        try { return ClaimsByTime(System.IO.Path.GetDirectoryName(path)!)[PlannedTime(path)].Any(file => spent?.Contains(file) != true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
+    }
+
     internal ReminderFile Load()
     {
         lock (gate)

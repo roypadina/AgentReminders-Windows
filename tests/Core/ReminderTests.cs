@@ -23,6 +23,60 @@ public sealed class ReminderTests
     }
 
     [Fact]
+    public void ARunSlotCanUseUpTheSeriesWhileTheAppSleeps()
+    {
+        var ran = Due.Plus(3600);
+        var afterSleep = ran.Plus(3600);
+        var r = Sample(due: Due) with { Repeating = new(Repeat.Every("1h"), Left: 0), RanTimes = [ran] };
+
+        var awake = r.Roll(ran, TimeZoneInfo.Utc).Roll(afterSleep, TimeZoneInfo.Utc);
+        var asleep = r.Roll(afterSleep, TimeZoneInfo.Utc);
+        Assert.Null(awake.Repeating);
+        Assert.Equal(awake, asleep);
+        Assert.Equal(ran, asleep.LastRunFor);
+        Assert.Equal(ran, asleep.HandledAt);
+    }
+
+    [Fact]
+    public void RollingOnlyCountsRememberedTimesOnTheSchedule()
+    {
+        var ran = Due.Plus(3600);
+        var offSchedule = ran.Plus(1800);
+        var afterSleep = ran.Plus(3600);
+        var r = Sample(due: Due) with { Repeating = new(Repeat.Every("1h"), Left: 1), RanTimes = [ran, offSchedule] };
+
+        var rolled = r.Roll(afterSleep, TimeZoneInfo.Utc);
+        Assert.Equal(afterSleep, rolled.DueAt);
+        Assert.Equal(0L, rolled.Repeating?.Left);
+        Assert.Null(rolled.HandledAt);
+    }
+
+    [Fact]
+    public void EditingWithinTheSameSecondKeepsTheOriginalTimeAndMarks()
+    {
+        var row = Sample(due: Due.Plus(0.2)) with
+            { HandledAt = Due, LastRunFor = Due, SnoozedUntil = Due.Plus(60), RanTimes = [Due.Plus(-60)] };
+        var edited = row.Edited(r => r with { DueAt = Due.Plus(0.9), Title = "Edited" }, Due.Plus(0.5));
+        Assert.Equal(row with { Title = "Edited" }, edited);
+        Assert.Throws<Reminder.Refusal>(() => row.Edited(r => r with { DueAt = Due.Plus(1.9) }, Due.Plus(1.2)));
+    }
+
+    [Fact]
+    public void AnOlderCopyKeepsBothListsAndRecallsWholeSeconds()
+    {
+        var earlier = Due.Plus(-60);
+        var later = Due.Plus(60);
+        var row = Sample(due: Due) with { RanTimes = [later, T0, earlier] };
+        var current = row with { RanTimes = [later.Plus(0.2), Due.Plus(-120)] };
+        var merged = row.KeepingRunState(current);
+        Assert.Equal(new[] { T0, Due.Plus(-120), earlier, later }, merged.RanTimes);
+        var moved = merged.Edited(r => r with { DueAt = later.Plus(0.8) }, T0);
+        Assert.Equal(new[] { Due.Plus(-120), earlier, later }, moved.RanTimes);
+        Assert.Equal(moved.DueAt, moved.HandledAt);
+        Assert.Equal(moved.DueAt, moved.LastRunFor);
+    }
+
+    [Fact]
     public void MovingARepeatEarlierClearsTheOldFiresRunMarker()
     {
         var r = Sample(due: Due) with { LastRunFor = Due, HandledAt = Due, SnoozedUntil = Due.Plus(60), Repeating = new(Repeat.Every("1h"), Left: 0) };
