@@ -364,11 +364,18 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal bool NeedsRoll(DateTimeOffset now, TimeZoneInfo? calendar = null) =>
         Repeating is not null && State(now) == ReminderState.Due && Repeating.Next(DueAt, FireAt, calendar) <= now;
 
-    /// <summary>Move this occurrence; --times is not used up.</summary>
+    /// <summary>Move this occurrence. A missed one does not use up --times; one whose command ran and failed does.</summary>
     private Reminder Roll(DateTimeOffset now, TimeZoneInfo? calendar)
     {
         var latest = Repeating?.Latest(DueAt, now, calendar);
-        return latest > FireAt ? ClearAgentMarks() with { DueAt = latest.Value, SnoozedUntil = null, HandledAt = null } : this;
+        if (!(latest > FireAt)) return this;
+        var series = Repeating!;
+        if (LastRunAt >= DueAt)
+        {
+            if (series.Left <= 0) return this with { Repeating = null };
+            series = series with { Left = series.Left - 1 };
+        }
+        return ClearAgentMarks() with { DueAt = latest.Value, SnoozedUntil = null, HandledAt = null, Repeating = series };
     }
 
     /// <summary>The app and CLI call this in the same change that closed the old occurrence, so Undo takes both back.

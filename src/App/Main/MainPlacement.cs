@@ -69,7 +69,7 @@ internal sealed class MainPlacement
         if (prefs is null || lastNormal is not { } frame || frame == saved) return;
         try
         {
-            prefs.Set(Key, Json.Object(("left", frame.Left), ("top", frame.Top), ("width", frame.Width), ("height", frame.Height)));
+            prefs.Set(Key, Json.Object(("left", frame.Left), ("top", frame.Top), ("width", frame.Width), ("height", frame.Height)), TimeSpan.Zero);
             saved = frame;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException)

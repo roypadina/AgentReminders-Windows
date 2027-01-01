@@ -113,15 +113,15 @@ internal sealed partial class Store
                     ?? throw LaunchError.BadCommand("The reminder's id is not valid");
                 var folder = File.RunsDirectory ?? Path.Combine(Home, "runs");
                 log = Path.Combine(folder, name);
-                var ran = await commands.Run(plan.Command, plan.Cwd, log);
+                var ran = await commands.Run(plan.Command, plan.Cwd, log, () =>
+                {
+                    if (automatic is null || File.RunsDirectory is not { } runs) return;
+                    try { Files.Claim(AgentRun.StartedPath(runs, automatic.RunID)); }
+                    catch (Exception error) when (PreferenceProblem(error)) { }
+                });
                 (status, warning) = (ran.Status, ran.OutputWarning);
                 failure = ran.TimedOut ? "The command did not finish within 10 minutes and was stopped" :
                     ran.Status == 0 ? null : FormattableString.Invariant($"The command exited with status {ran.Status}");
-                if (automatic is not null && File.RunsDirectory is { } runs)
-                {
-                    try { Files.Claim(AgentRun.StartedPath(runs, automatic.RunID)); }
-                    catch (Exception error) when (PreferenceProblem(error)) { }
-                }
             }
             else
             {
@@ -164,7 +164,7 @@ internal sealed partial class Store
             if (!SaveRunResult(result)) break;
     }
 
-    private static bool SameAction(Reminder a, Reminder b) =>
+    internal static bool SameAction(Reminder a, Reminder b) =>
         ActionFields(a) == ActionFields(b) && ActionFields(a.Effective) == ActionFields(b.Effective);
 
     private static (ReminderAction, AgentKind, string?, string?, string, string, string?, bool) ActionFields(Reminder r) =>
@@ -192,14 +192,11 @@ internal sealed partial class Store
             stillScheduled = current.Status == ReminderStatus.Scheduled;
             var after = current;
             if (status is { } exit)
-            {
                 after = current.RanCommand(exit, start, end.WholeSecond(), beforeLaunch: notice);
-                // A failed run is one of its times too, once per time however often the user tries it again.
-                if (exit != 0 && stillScheduled && !(current.LastRunAt >= current.DueAt) && after.Repeating is { Left: { } left } series)
-                    after = after with { Repeating = left > 0 ? series with { Left = left - 1 } : null };
-            }
             else if (failure is null && stillScheduled)
                 after = current.Launched(session, end.WholeSecond(), automatic, beforeLaunch: notice);
+            // Started early and still running when it came due: that was its run.
+            if (after.NeedsHandling(end)) after = after with { HandledAt = after.FireAt };
             list[i] = outcome = after;
             marks = global::AgentReminders.Reminder.AgentMarks(Reminders, [after], clock.Now);
             if (status is not null || failure is null)

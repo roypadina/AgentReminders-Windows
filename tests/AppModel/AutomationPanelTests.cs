@@ -134,7 +134,7 @@ public sealed class AutomationPanelTests
     }
 
     [Fact]
-    public async Task PauseDefersAutomaticRunsAndDoesNotReplayMissedDueAlerts()
+    public async Task PauseHoldsAlertsButNotAutomaticRuns()
     {
         var clock = new Clock();
         var fakes = new ModelFakes();
@@ -149,18 +149,18 @@ public sealed class AutomationPanelTests
         clock.Now = due;
         store.Tick();
         await store.AutomaticDrain;
-        Assert.Empty(fakes.Launches);
+        Assert.Equal(automatic.Id, Assert.Single(fakes.Launches).Reminder.Id);
         Assert.NotNull(store.Reminder(manual.Id)!.HandledAt);
         Assert.True(store.Panels.IsEmpty);
         Assert.Empty(fakes.Pushes);
-        Assert.Equal(2, TrayLook.For(store).Count);
+        Assert.Equal(1, TrayLook.For(store).Count);
         clock.Now = due.Plus(60);
         store.Wake();
         await store.AutomaticDrain;
         Assert.False(store.IsPaused);
-        Assert.Equal(automatic.Id, Assert.Single(fakes.Launches).Reminder.Id);
+        Assert.Single(fakes.Launches);
         Assert.Equal(manual.Id, Assert.Single(store.PanelDue).Id);
-        Assert.Equal(PhoneKind.Ran, Assert.Single(fakes.Pushes).Kind);
+        Assert.Empty(fakes.Pushes);
     }
 
     [Fact]

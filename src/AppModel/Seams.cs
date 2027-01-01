@@ -58,7 +58,7 @@ internal sealed class NoApp : INotifications, IWindows, IAppLauncher, ICommandRu
     public bool IsInstalled(Launcher launcher) => launcher == Launcher.Powershell;
     public Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request) =>
         Task.FromResult<(string?, string)>(("The launcher is unavailable.", ""));
-    public Task<CommandResult> Run(string command, string cwd, string log) => Task.FromResult(new CommandResult(-1, false));
+    public Task<CommandResult> Run(string command, string cwd, string log, Action? started = null) => Task.FromResult(new CommandResult(-1, false));
     public Task<bool> Send(PhoneEvent message) => Task.FromResult(false);
     public string Get(string name) => "";
     public bool Set(string name, string value) => true;

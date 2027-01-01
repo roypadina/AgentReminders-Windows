@@ -367,12 +367,14 @@ public sealed class PopupTests
             PDLook.Still = true;
             try
             {
+                Assert.True(GetCursorPos(out var pointer));
+                var monitor = MonitorFromPoint(pointer, 2);
                 store.Panels.ShowPreview(PopupCase.Returned);
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 var window = Assert.Single(Application.Current.Windows.OfType<Window>(),
                     w => LiveFocus.Descendants(w).OfType<AlertPanel>().Any());
                 var hwnd = new WindowInteropHelper(window).Handle;
-                var monitor = MonitorFromWindow(hwnd, 2);
+                Assert.Equal(monitor, MonitorFromWindow(hwnd, 2));
                 var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
                 Assert.True(GetMonitorInfoW(monitor, ref info));
                 Assert.True(GetWindowRect(hwnd, out var edges));
@@ -482,6 +484,9 @@ public sealed class PopupTests
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public int Size; public Edges Full, Work; public uint Flags; }
 
+    [StructLayout(LayoutKind.Sequential)] private struct PointPixels { public int X, Y; }
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out PointPixels point);
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(PointPixels point, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

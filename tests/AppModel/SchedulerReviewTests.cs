@@ -134,7 +134,6 @@ public sealed class SchedulerReviewTests
     [InlineData("future")]
     [InlineData("expire")]
     [InlineData("remind")]
-    [InlineData("pause")]
     public async Task QueuedRunRechecksTheCurrentDecision(string change)
     {
         using var folder = new TestFolder();
@@ -161,7 +160,6 @@ public sealed class SchedulerReviewTests
                 var rule = new LateRule(60, change == "expire" ? LateRule.Kind.Expire : LateRule.Kind.Remind);
                 file.Mutate(data => data.Reminders = [data.Reminders[0], data.Reminders[1] with { LateRules = [rule] }]);
                 break;
-            case "pause": store.Pause(clock.Now.Plus(60)); break;
         }
         using (held)
         {
@@ -172,7 +170,7 @@ public sealed class SchedulerReviewTests
             Assert.Equal(change == "expire" ? ReminderStatus.Expired : ReminderStatus.Scheduled, current.Status);
             if (change == "unreadable") Assert.Equal(next with { HandledAt = clock.Now }, current);
         }
-        if (change is not ("unreadable" or "future" or "pause")) return;
+        if (change is not ("unreadable" or "future")) return;
         clock.Now = change == "future" ? next.DueAt : clock.Now.Plus(60);
         store.Tick();
         await store.AutomaticDrain;
@@ -213,7 +211,7 @@ public sealed class SchedulerReviewTests
         {
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
             Assert.False(store.SetPreference("showCount", false));
-            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(3), elapsed.Elapsed.ToString());
+            Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(1), elapsed.Elapsed.ToString());
         }
     }
 
@@ -225,10 +223,10 @@ public sealed class SchedulerReviewTests
         var click = Session(1, clock.Now);
         var started = Session(2, clock.Now.Plus(60)) with
         {
-            Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: 1),
+            Repeating = new(Repeat.Every("1h"), Left: 1),
         };
         var queued = Session(3, started.DueAt) with { Action = ReminderAction.Command, Command = "test",
-            Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: 1) };
+            Repeating = new(Repeat.Every("1h"), Left: 1) };
         var file = Seed(folder["reminders.json"], click, started, queued);
         var prefs = Prefs.Memory();
         var fakes = new ModelFakes();
@@ -379,5 +377,215 @@ public sealed class SchedulerReviewTests
         store.Tick();
         Assert.Null(store.BusyWith);
         Assert.Equal(ReminderStatus.Done, store.Reminder(r.Id)?.Status);
+    }
+
+    private static Reminder Minutely(int id, DateTimeOffset due, TestFolder folder, int? left = null) =>
+        Session(id, due) with { Action = ReminderAction.Command, Cwd = folder.Path, Command = "test",
+            Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: left) };
+
+    [Fact]
+    public async Task ARunStartedEarlyThatCrossesItsTimeIsThatTimesRun()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Minutely(1, clock.Now.Plus(10), folder) with { Repeating = null };
+        var fakes = new ModelFakes();
+        var release = new TaskCompletionSource<(int, bool)>();
+        var calls = 0;
+        fakes.OnCommand = (_, _, _) => { calls++; return release.Task; };
+        using var store = fakes.Store(Seed(null, r), clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var run = store.Run(r.Id)!;
+        clock.Now = r.DueAt.Plus(5);
+        store.Tick();
+        release.SetResult((23, false));
+        await run;
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Equal(1, calls);
+        Assert.Contains(r.Id, store.Failures);
+    }
+
+    [Fact]
+    public async Task AClockSetBackDuringTheLastCheckKeepsTheRunForItsTime()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var noon = clock.Now;
+        var first = Session(1, noon);
+        var second = Session(2, noon);
+        var file = Seed(null, first, second);
+        var fakes = new ModelFakes();
+        var release = new TaskCompletionSource<(string?, string)>();
+        var back = true;
+        fakes.OnLaunch = (r, request) =>
+        {
+            if (r.Id == first.Id) return release.Task;
+            if (back) { back = false; clock.Now = noon.Plus(-60); }
+            request.Confirm?.Invoke();
+            return Task.FromResult<(string?, string)>((null, ""));
+        };
+        using var store = fakes.Store(file, clock, prefs: On());
+        store.Start();
+        clock.Now = noon.Plus(15);
+        release.SetResult((null, ""));
+        await store.AutomaticDrain;
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Null(file.Load().Reminders[1].HandledAt);
+        clock.Now = noon;
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Equal(ReminderStatus.Done, file.Load().Reminders[1].Status);
+    }
+
+    [Fact]
+    public async Task PausedAlertsDoNotLetAnAutomaticRunExpire()
+    {
+        var clock = new Clock();
+        var r = Session(1, clock.Now.Plus(60)) with { LateRules = [new(60, LateRule.Kind.Expire)] };
+        var file = Seed(null, r);
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock, prefs: On());
+        store.Start();
+        Assert.True(store.Pause(clock.Now.Plus(300)));
+        foreach (var second in new[] { 60, 180 })
+        {
+            clock.Now = r.CreatedAt.Plus(3600 - 60 + second);
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+        Assert.Single(fakes.Launches);
+        Assert.Equal(ReminderStatus.Done, file.Load().Reminders[0].Status);
+    }
+
+    [Fact]
+    public async Task ARetryThatWorksUsesItsTimeOnce()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Minutely(1, clock.Now, folder, left: 1);
+        var file = Seed(null, r);
+        var fakes = new ModelFakes();
+        var calls = 0;
+        fakes.OnCommand = (_, _, _) => Task.FromResult((calls++ == 0 ? 23 : 0, false));
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        await store.AutomaticDrain;
+        clock.Now = clock.Now.Plus(10);
+        Assert.Null(await store.Run(r.Id)!);
+        for (var minute = 1; minute < 4; minute++)
+        {
+            clock.Now = r.DueAt.Plus(60 * minute);
+            store.Tick();
+            await store.AutomaticDrain;
+        }
+        Assert.Equal(3, calls);
+        Assert.All(file.Load().Reminders, x => Assert.Equal(ReminderStatus.Done, x.Status));
+        Assert.Equal(2, file.Load().Reminders.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DoneDuringALaunchThatFailsStillBringsTheNextTime(bool edited)
+    {
+        var clock = new Clock();
+        var r = Session(1, clock.Now) with { Repeating = new(Repeat.Every("1h")) };
+        var file = Seed(null, r);
+        var fakes = new ModelFakes();
+        var release = new TaskCompletionSource<(string?, string)>();
+        fakes.OnLaunch = (_, _) => release.Task;
+        using var store = fakes.Store(file, clock, prefs: On());
+        store.Start();
+        if (edited) file.Mutate(data => data.Reminders = [data.Reminders[0] with { Prompt = "Changed" }]);
+        store.Tick();
+        Assert.True(store.Close([r.Id], ReminderStatus.Done));
+        release.SetResult(("It did not start", ""));
+        await store.AutomaticDrain;
+        var saved = file.Load().Reminders;
+        Assert.Equal([ReminderStatus.Done, ReminderStatus.Scheduled], saved.Select(x => x.Status));
+        Assert.Null(saved[0].Repeating);
+        Assert.Equal(r.DueAt.Plus(3600), saved[1].DueAt);
+    }
+
+    [Fact]
+    public async Task AnInterruptedTimeIsNotRepeatedButItsSeriesGoesOn()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Minutely(1, clock.Now, folder);
+        var file = Seed(folder["reminders.json"], r);
+        var fakes = new ModelFakes { OnCommand = (_, _, _) => new TaskCompletionSource<(int, bool)>().Task };
+        using (var store = fakes.Store(file, clock, prefs: On(), home: folder.Path))
+        {
+            store.Start();
+            await WaitFor(() => Directory.EnumerateFiles(folder["runs"], "*.started").Any());
+        }
+        var after = new ModelFakes();
+        var calls = 0;
+        after.OnCommand = (_, _, _) => { calls++; return Task.FromResult((23, false)); };
+        using var reopened = after.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
+        clock.Now = clock.Now.Plus(20);
+        reopened.Start();
+        await reopened.AutomaticDrain;
+        Assert.Equal(0, calls);
+        Assert.Equal("Agent Reminders closed before the result was known", reopened.Failures[r.Id].Message);
+        clock.Now = r.DueAt.Plus(60);
+        reopened.Tick();
+        await reopened.AutomaticDrain;
+        reopened.Tick();
+        await reopened.AutomaticDrain;
+        Assert.Equal(1, calls);
+        Assert.Equal(r.DueAt.Plus(60), reopened.Reminder(r.Id)!.DueAt);
+        Assert.Equal("The command exited with status 23", reopened.Failures[r.Id].Message);
+        Assert.Empty(Directory.EnumerateFiles(folder["runs"], "*.claim"));
+    }
+
+    private static async Task WaitFor(Func<bool> condition)
+    {
+        for (var i = 0; i < 300 && !condition(); i++) await Task.Delay(10);
+        Assert.True(condition());
+    }
+
+    [Fact]
+    public void UnreadableSettingsDoNotShowWhatARuleExpires()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Session(1, clock.Now.Plus(-3600)) with { LateRules = [new(60, LateRule.Kind.Expire)] };
+        var file = Seed(null, r);
+        var prefs = Prefs.File(folder["settings.json"]);
+        prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, true);
+        var fakes = new ModelFakes();
+        using var held = Files.Lock(folder["settings.json"], TimeSpan.Zero);
+        using var store = fakes.Store(file, clock, prefs: prefs);
+        store.Start();
+        Assert.Equal(ReminderStatus.Expired, file.Load().Reminders[0].Status);
+        Assert.True(store.Panels.IsEmpty);
+        Assert.Equal(0, fakes.Sounds);
+        Assert.Empty(fakes.Launches);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TurningOnAutomaticRunsNeverAllowsAnActionTheEditorDidNotShow(bool changed)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var r = Session(1, clock.Now.Plus(600)) with { Auto = false, Cwd = folder.Path };
+        var file = Seed(null, r);
+        using var store = new ModelFakes().Store(file, clock, prefs: On(), home: folder.Path);
+        store.Start();
+        var editor = new EditorModel(store, new(r.Id));
+        editor.Update(x => x with { Auto = true });
+        file.Mutate(data => data.Reminders = [changed
+            ? data.Reminders[0] with { Action = ReminderAction.Command, Command = "unseen", Cwd = folder.Path }
+            : data.Reminders[0] with { Title = "Another title" }]);
+        Assert.Equal(!changed, editor.Save());
+        var saved = Assert.Single(file.Load().Reminders);
+        Assert.Equal(!changed, saved.Auto);
+        if (changed) Assert.Equal(EditorModel.ReloadMessage, editor.Refusal);
     }
 }

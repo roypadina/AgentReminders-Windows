@@ -24,8 +24,9 @@ internal sealed class ModelFakes : IAppLauncher, ICommandRunner, IPhone, IWindow
         Launches.Add((r, request));
         return OnLaunch?.Invoke(r, request) ?? Task.FromResult<(string?, string)>((null, ""));
     }
-    public async Task<CommandResult> Run(string command, string cwd, string log)
+    public async Task<CommandResult> Run(string command, string cwd, string log, Action? started = null)
     {
+        started?.Invoke();
         var (status, timedOut) = OnCommand is null ? (0, false) : await OnCommand(command, cwd, log);
         return new(status, timedOut);
     }

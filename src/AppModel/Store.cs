@@ -156,7 +156,7 @@ internal sealed partial class Store : IDisposable
     {
         try
         {
-            Prefs.Set(key, value, TimeSpan.FromSeconds(2));
+            Prefs.Set(key, value, TickWait);
             shownPreferenceFailure = null;
             ReadPreferences(TimeSpan.Zero);
             return true;
@@ -375,7 +375,7 @@ internal sealed partial class Store : IDisposable
             if (started && handle && AppMode == Mode.App)
             {
                 handle = ReadPreferences();
-                if (handle) HandleDue();
+                HandleDue(readable: handle);
             }
             var ids = Due.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var id in failures.Keys.Where(id => !ids.Contains(id) && !launching.Contains(id) &&

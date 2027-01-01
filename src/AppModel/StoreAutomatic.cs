@@ -7,6 +7,7 @@ internal sealed partial class Store
     private sealed record AutomaticClaim(Reminder Notice, string RunID);
     private readonly Queue<AutomaticClaim> automaticQueue = new();
     private readonly Dictionary<string, Reminder> interrupted = [];
+    private readonly HashSet<string> spentClaims = [];
 
     internal bool RunningAutomatically(string id) => automaticQueue.Any(run => run.Notice.Id == id);
 
@@ -20,14 +21,24 @@ internal sealed partial class Store
 
     private void ReleaseClaim(Reminder notice)
     {
-        if (ClaimPath(notice) is not { } path) return;
-        try { Files.Delete(path, TimeSpan.Zero); }
-        catch (Exception error) when (PreferenceProblem(error)) { }
+        if (ClaimPath(notice) is { } path) DeleteClaim(path);
+    }
+
+    // A claim that cannot be deleted now is no sign of an interrupted run; the next tick tries again.
+    private void DeleteClaim(string path)
+    {
+        try
+        {
+            Files.Delete(path, TimeSpan.Zero);
+            spentClaims.Remove(path);
+        }
+        catch (Exception error) when (PreferenceProblem(error)) { spentClaims.Add(path); }
     }
 
     private void RecoverInterrupted()
     {
         if (AppMode != Mode.App || File.RunsDirectory is not { } folder) return;
+        foreach (var path in spentClaims.ToArray()) DeleteClaim(path);
         foreach (var (id, old) in interrupted.ToArray())
         {
             if (Reminder(id) is { Status: ReminderStatus.Scheduled } current && SameOccurrence(current, old)) continue;
@@ -38,7 +49,7 @@ internal sealed partial class Store
         foreach (var r in Reminders)
         {
             if (r.Status != ReminderStatus.Scheduled || launching.Contains(r.Id) || RunningAutomatically(r.Id) ||
-                (r.HandledAt is null && r.State(Now) != ReminderState.Due) || ClaimPath(r) is not { } path) continue;
+                (r.HandledAt is null && r.State(Now) != ReminderState.Due) || ClaimPath(r) is not { } path || spentClaims.Contains(path)) continue;
             byte[]? claim;
             try { claim = Files.Read(path, TimeSpan.Zero); }
             catch (Exception error) when (PreferenceProblem(error))
@@ -61,13 +72,18 @@ internal sealed partial class Store
         }
     }
 
-    private void HandleDue()
+    /// <summary>Without readable settings only what needs no permission happens: a rule can still expire a reminder.</summary>
+    private void HandleDue(bool readable)
     {
         var automatic = AllowsAutomaticRuns;
+        // An interrupted time is never run again by itself, but its series goes on with the next one.
         bool Excluded(Reminder r) => launching.Contains(r.Id) || RunningAutomatically(r.Id) ||
-            (interrupted.TryGetValue(r.Id, out var old) && SameOccurrence(old, r)) ||
-            (IsPaused && r.HandlingAt(Now.Since(r.FireAt), automatic) == global::AgentReminders.Reminder.Handling.Run);
-        if (ChangesOff || !Reminders.Any(r => !Excluded(r) && (r.NeedsHandling(Now) || r.NeedsRoll(Now, Calendar)))) return;
+            (interrupted.TryGetValue(r.Id, out var old) && SameOccurrence(old, r) && !r.NeedsRoll(Now, Calendar)) ||
+            (!readable && r.HandlingAt(Now.Since(r.FireAt), allowed: false) != global::AgentReminders.Reminder.Handling.Expire);
+        // Closed while it was launching, so the change that closed it could not add the next one.
+        bool Stranded(Reminder r) => r.Repeating is not null && r.Status is ReminderStatus.Done or ReminderStatus.Expired &&
+            !launching.Contains(r.Id);
+        if (ChangesOff || !Reminders.Any(r => Stranded(r) || !Excluded(r) && (r.NeedsHandling(Now) || r.NeedsRoll(Now, Calendar)))) return;
         var at = Now;
         (ValueList<string> Runs, ValueList<string> Skipped) plan = ([], []);
         Reminder[] pending = [];
@@ -77,7 +93,7 @@ internal sealed partial class Store
         {
             saved = Commit(null, list =>
             {
-                if (!ReadPreferences(TimeSpan.Zero)) return;
+                if (readable && !ReadPreferences(TimeSpan.Zero)) return;
                 Now = clock.Now;
                 at = File.Path is null ? Now : Now.WholeSecond();
                 automatic = AllowsAutomaticRuns;
@@ -110,10 +126,20 @@ internal sealed partial class Store
         foreach (var run in claimed) automaticQueue.Enqueue(run);
         foreach (var old in pending)
         {
+            var next = Reminder(old.Id);
+            if (next is not null && SameFire(next, old) && next.HandledAt == old.HandledAt) continue; // the last of its times: only the series ended
             failures.Remove(old.Id);
             skippedAutomatic.Remove(old.Id);
-            if (Reminder(old.Id) is not { } r) continue;
-            if (old.DueAt != r.DueAt) Panels.EndReminder(old, EndedBy.Rule, Why.Replaced);
+            if (next is not { } r) continue;
+            if (old.DueAt != r.DueAt)
+            {
+                Panels.EndReminder(old, EndedBy.Rule, Why.Replaced);
+                if (interrupted.Remove(r.Id, out var cut))
+                {
+                    ReleaseClaim(cut);
+                    Panels.ShowNote("Earlier run was interrupted", $"Agent Reminders closed while it was running {r.Title}. Its next time has come.");
+                }
+            }
             if (r.HandledAt == at && !RunningAutomatically(r.Id))
                 Push(r, r.Status == ReminderStatus.Expired ? PhoneKind.Expired : PhoneKind.Due);
         }
@@ -164,13 +190,13 @@ internal sealed partial class Store
             Now = clock.Now;
             var at = File.Path is null ? Now : Now.WholeSecond();
             var r = Reminder(claim.Notice.Id);
-            return !disposed && !IsPaused && r is not null && SameFire(r, claim.Notice) && r.State(at) == ReminderState.Due &&
+            return !disposed && r is not null && SameFire(r, claim.Notice) && r.State(at) == ReminderState.Due &&
                 r.HandlingAt(at.Since(r.FireAt), AllowsAutomaticRuns) == global::AgentReminders.Reminder.Handling.Run &&
                 !WaitsForClick(r.Applying(r.LateRule(at.Since(r.FireAt)))) && SameAction(r with { HandledAt = at }, prepared);
         }
     }
 
-    // True means the head was decided and can leave the queue. A busy file or a pause leaves it in place.
+    // True means the head was decided and can leave the queue. A busy file leaves it in place.
     private bool TryDecide(AutomaticClaim queued, out Reminder? ready, out Reminder? yielded)
     {
         ready = yielded = null;
@@ -186,11 +212,11 @@ internal sealed partial class Store
             var at = File.Path is null ? Now : Now.WholeSecond();
             if (r.FireAt > at)
             {
-                if (r.HandledAt == queued.Notice.HandledAt) list[i] = r with { HandledAt = null };
+                // The clock went back. Only this claim can have handled this time, so it waits for it again.
+                list[i] = r with { HandledAt = null };
                 return;
             }
             var how = r.HandlingAt(at.Since(r.FireAt), AllowsAutomaticRuns);
-            if (how == global::AgentReminders.Reminder.Handling.Run && IsPaused) { defer = true; return; }
             r = r with { HandledAt = at };
             if (how == global::AgentReminders.Reminder.Handling.Expire) r = r.Closed(ReminderStatus.Expired, "rule", at);
             if (how == global::AgentReminders.Reminder.Handling.Run && !WaitsForClick(r)) launch = r;

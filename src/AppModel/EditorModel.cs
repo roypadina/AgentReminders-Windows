@@ -201,7 +201,14 @@ internal sealed class EditorModel
                 Refusal = problems[0].Message;
                 return false;
             }
-            Refusal = store.Save(id, current => Clean(Merge(opened, Draft, current, openedRecord), opened));
+            Refusal = store.Save(id, current =>
+            {
+                // Turning automatic runs on is a yes to what the editor showed, never to what was written meanwhile.
+                if (Draft.Auto && !opened.Auto && openedRecord is { } before &&
+                    (!Store.SameAction(before, current) || before.LateRules != current.LateRules))
+                    throw Reminder.Refusal.Invalid(ReloadMessage);
+                return Clean(Merge(opened, Draft, current, openedRecord), opened);
+            });
             return Refusal is null;
         }
         if (!CanSave) return false;

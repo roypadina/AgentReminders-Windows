@@ -292,10 +292,12 @@ internal sealed class Popups : IPopups
         if (waitForPointer && pointer && panel is { } face && Window.GetWindow(face) is { } window &&
             PopupPlacement.TrackPointer(window) is { } inside && inside())
         {
+            // Long enough for the rest of a double click, short enough that a mouse left there holds nothing back.
+            var until = Environment.TickCount64 + 1000;
             leave = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(50) };
             leave.Tick += (_, _) =>
             {
-                if (inside()) return;
+                if (inside() && Environment.TickCount64 < until) return;
                 leave?.Stop();
                 leave = null;
                 Hover(false);

@@ -8,7 +8,8 @@ internal readonly record struct CommandResult(int Status, bool TimedOut, string?
 
 internal interface ICommandRunner
 {
-    Task<CommandResult> Run(string command, string cwd, string log);
+    /// <summary><paramref name="started"/> is called once the program exists, from any thread.</summary>
+    Task<CommandResult> Run(string command, string cwd, string log, Action? started = null);
 }
 
 internal sealed class CommandRunner : ICommandRunner
@@ -18,7 +19,8 @@ internal sealed class CommandRunner : ICommandRunner
     internal TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(10);
     internal Func<IReadOnlyDictionary<string, string>> UserEnvironment { get; init; } = AgentRun.UserEnvironment;
 
-    public Task<CommandResult> Run(string command, string cwd, string log) => Task.Run(() => RunCommand(command, cwd, log));
+    public Task<CommandResult> Run(string command, string cwd, string log, Action? started = null) =>
+        Task.Run(() => RunCommand(command, cwd, log, started));
 
     internal static string PowerShell(IReadOnlyDictionary<string, string> env, string cwd) =>
         AgentProgram.Locate("pwsh.exe", env, cwd, strict: true)
@@ -60,13 +62,14 @@ internal sealed class CommandRunner : ICommandRunner
         return $"& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(script))}'))))";
     }
 
-    private CommandResult RunCommand(string command, string cwd, string log)
+    private CommandResult RunCommand(string command, string cwd, string log, Action? started)
     {
         var env = UserEnvironment();
         cwd = LaunchPlanner.Directory(cwd, Paths.Home(env));
         AppHome.Guard(log);
         RemoveOldLogs(Path.GetDirectoryName(Path.GetFullPath(log))!, DateTimeOffset.UtcNow);
         using var program = ProcessTree.Start(Line(command, cwd, env), cwd, env);
+        started?.Invoke();
         using var data = new MemoryStream();
         var buffer = new byte[16 * 1024];
         var clock = Stopwatch.StartNew();
