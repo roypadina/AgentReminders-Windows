@@ -89,7 +89,8 @@ internal sealed partial class Store
             var current = list[i];
             if (pressed is not null && !NotificationContent.Matches(pressed, current, kind)) return;
             var at = File.Path is null ? Now : Now.WholeSecond();
-            if (current.NeedsHandling(at))
+            if (IsUnmarkedRun(current)) list[i] = MarkRun(current);
+            else if (current.NeedsHandling(at))
             {
                 var how = current.HandlingAt(at.Since(current.FireAt), allowed: false);
                 current = current with { HandledAt = at };
@@ -121,6 +122,16 @@ internal sealed partial class Store
     private readonly Dictionary<string, Reminder> running = [];
     private readonly HashSet<(string, DateTimeOffset, DateTimeOffset)> ran = []; // the fires that had a run: Undo may bring one back
     private static (string, DateTimeOffset, DateTimeOffset) RunFire(Reminder r) => (r.Id, r.DueAt, r.FireAt);
+
+    private bool IsUnmarkedRun(Reminder r) =>
+        r.Status == ReminderStatus.Scheduled && !(r.HandledAt >= r.FireAt) && ran.Contains(RunFire(r));
+
+    private void MarkKnownRuns(List<Reminder> list)
+    {
+        if (ran.Count == 0) return;
+        for (var i = 0; i < list.Count; i++)
+            if (IsUnmarkedRun(list[i])) list[i] = MarkRun(list[i]);
+    }
 
     private static Reminder MarkRun(Reminder r) => r with
     {

@@ -294,7 +294,8 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal Reminder RanCommand(int status, DateTimeOffset startedAt, DateTimeOffset now, Reminder? beforeLaunch = null)
     {
         var r = status == 0 && Status == ReminderStatus.Scheduled ? Launched(null, now, beforeLaunch: beforeLaunch) : this;
-        return r with { LastRunAt = startedAt, ExitStatus = status, LastRunFor = startedAt < FireAt && now >= FireAt ? FireAt : null };
+        return r with { LastRunAt = startedAt, ExitStatus = status,
+            LastRunFor = LastRunFor == FireAt || startedAt < FireAt && now >= FireAt ? FireAt : null };
     }
 
     internal static string? LogName(string id, DateTimeOffset at) =>
@@ -360,7 +361,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
         if (Status != ReminderStatus.Scheduled) throw Refusal.NotScheduled(Status);
         var r = change(this);
         var moved = r.DueAt != DueAt;
-        if (moved) r = r with { SnoozedUntil = null, HandledAt = null };
+        if (moved) r = r with { SnoozedUntil = null, HandledAt = null, LastRunFor = null };
         var problems = r.Problems(moved ? now : null, home, checkUnusedFolder, folderExists);
         if (problems.Count != 0) throw Refusal.Invalid(problems[0].Message);
         return r;

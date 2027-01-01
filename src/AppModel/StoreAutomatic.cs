@@ -151,7 +151,11 @@ internal sealed partial class Store
                 at = File.Path is null ? Now : Now.WholeSecond();
                 automatic = AllowsAutomaticRuns;
                 pending = list.Where(r => !Excluded(r) && (r.NeedsHandling(at) || r.NeedsRoll(at, Calendar))).ToArray();
-                plan = global::AgentReminders.Reminder.HandleDue(list, at, automatic, calendar: Calendar, exclude: Excluded);
+                // An outside edit may have brought a completed fire back. Count it before rolling,
+                // and keep any fire reached by a roll out of the allocation pass too.
+                MarkKnownRuns(list);
+                plan = global::AgentReminders.Reminder.HandleDue(list, at, automatic, calendar: Calendar,
+                    exclude: r => Excluded(r) || IsUnmarkedRun(r));
                 foreach (var id in plan.Runs)
                 {
                     var r = list.First(r => r.Id == id);
@@ -290,6 +294,11 @@ internal sealed partial class Store
             }
             // A turn that missed its next slot runs for the newest one.
             if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
+            if (ran.Contains(RunFire(r)))
+            {
+                list[i] = panel = MarkRun(r);
+                return;
+            }
             var how = r.HandlingAt(at.Since(r.FireAt), AllowsAutomaticRuns);
             r = r with { HandledAt = at };
             if (how == global::AgentReminders.Reminder.Handling.Expire) r = r.Closed(ReminderStatus.Expired, "rule", at);

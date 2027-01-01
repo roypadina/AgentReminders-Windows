@@ -9,6 +9,27 @@ public sealed class ReminderTests
     private static readonly DateTimeOffset Due = T0.Plus(3600);
 
     [Fact]
+    public void MovingARepeatEarlierClearsTheOldFiresRunMarker()
+    {
+        var r = Sample(due: Due) with { LastRunFor = Due, HandledAt = Due, SnoozedUntil = Due.Plus(60), Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var earlier = Due.Plus(-1800);
+        var moved = r.Edited(value => value with { DueAt = earlier }, T0);
+        var next = earlier.Plus(3600);
+        Assert.Equal(next, moved.Roll(next, TimeZoneInfo.Utc).DueAt);
+        Assert.Null(moved.LastRunFor);
+    }
+
+    [Fact]
+    public void AnEarlyFailedCommandKeepsThePreviousRunOfThisFire()
+    {
+        var command = new Reminder("abcd0001", "Sample", Due, T0, "user")
+            { Action = ReminderAction.Command, Command = "sample", LastRunFor = Due, Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var failed = command.RanCommand(23, T0, T0.Plus(10));
+        Assert.Equal(Due, failed.LastRunFor);
+        Assert.Null(failed.Roll(Due.Plus(3600), TimeZoneInfo.Utc).Repeating);
+    }
+
+    [Fact]
     public void ASessionAfterAFailedCommandCanBeMarked()
     {
         var command = new Reminder("abcd0001", "Test", Due, T0, "user")

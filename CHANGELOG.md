@@ -15,8 +15,8 @@ All notable changes to Agent Reminders for Windows are recorded here. The format
 
 ### Fixed
 
-- A repeating reminder keeps its run count when you edit it during a run or undo that edit.
-- A reminder that you started early does not run again by itself when you move it to another time and back. It waits for your click.
+- A repeating reminder keeps its run count for the time that ran when you edit it during a run or undo that edit.
+- If you start a reminder early and move it away and back while the app is open, that time waits for your click, even after you restart the app.
 
 ## [0.7.0] - 2027-01-01
 

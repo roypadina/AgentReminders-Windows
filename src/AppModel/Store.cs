@@ -322,8 +322,10 @@ internal sealed partial class Store : IDisposable
             var before = file.Reminders;
             var list = before.ToList();
             body(list);
+            // The user's edit is undoable. Remembering a completed run is part of saving it.
+            if (undo is not null) records = global::AgentReminders.Reminder.Changes(before, list);
+            MarkKnownRuns(list);
             file.Reminders = list.ToValueList();
-            records = global::AgentReminders.Reminder.Changes(before, file.Reminders);
             return file.Reminders;
         });
         if (!CheckFile(mutation: true) || saved is null)
@@ -352,7 +354,7 @@ internal sealed partial class Store : IDisposable
                 for (var i = 0; i < list.Count; i++)
                 {
                     if (!opposite.TryGetValue(list[i].Id, out var current)) continue;
-                    if (current is not null && current != expected[current.Id])
+                    if (current is not null && current != expected[current.Id] && SameFire(list[i], current))
                         list[i] = list[i] with
                         {
                             HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
@@ -381,29 +383,37 @@ internal sealed partial class Store : IDisposable
     }
 
     /// <summary>As the change left it. What the app or an agent noted since stays, when going back keeps its time and state.</summary>
-    private static bool Unchanged(Reminder? current, Reminder? expected, Reminder? back) => current == expected ||
-        current is not null && expected is not null && back is not null && back.Status == current.Status && SameFire(back, current) &&
-        current == expected with
+    private bool Unchanged(Reminder? current, Reminder? expected, Reminder? back)
+    {
+        if (current == expected) return true;
+        if (current is null || expected is null) return false;
+        if (SameFire(current, expected) && current.LastRunFor == current.FireAt && ran.Contains(RunFire(current)))
+            expected = MarkRun(expected);
+        return current == expected ||
+            back is not null && back.Status == current.Status && SameFire(back, current) && current == expected with
         {
             HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
-            LastRunFor = current.LastRunAt == expected.LastRunAt ? current.LastRunFor : expected.LastRunFor,
             AgentBy = current.AgentBy, AgentNote = current.AgentNote,
         };
+    }
 
     /// <summary>Undo and Redo start nothing: a planned time that came due meanwhile, or had a run before, comes back for a click.</summary>
     private Reminder BroughtBack(Reminder r, Reminder? current, List<string> ranAlready)
     {
-        bool Same(Reminder? other) => other is not null && SameFire(other, r) && SameAction(other, r);
-        bool Ran() => ran.Contains(RunFire(r)) || running.GetValueOrDefault(r.Id)?.DueAt == r.DueAt;
-        if (r.Status == ReminderStatus.Scheduled && ran.Contains(RunFire(r))) r = MarkRun(r);
-        if (r.Status != ReminderStatus.Scheduled || Same(running.GetValueOrDefault(r.Id)) ||
-            current?.Status == ReminderStatus.Scheduled && Same(current) || WaitingForTurn(r) && !Ran()) return r; // its own run, only its words changed, or its turn
+        bool InFlight() => running.TryGetValue(r.Id, out var active) && SameFire(active, r);
+        bool Ran() => ran.Contains(RunFire(r));
+        // An in-flight run may still fail to start. Its result will decide what counts.
+        if (r.Status != ReminderStatus.Scheduled || InFlight()) return r;
+        if (Ran()) r = MarkRun(r); // the count matters if it rolls below
+        if (current?.Status == ReminderStatus.Scheduled && SameFire(current, r) && SameAction(current, r) ||
+            WaitingForTurn(r) && !Ran()) return r;
         var at = File.Path is null ? Now : Now.WholeSecond();
         if (r.NeedsRoll(at, Calendar)) r = r.Roll(at, Calendar);
+        if (InFlight()) return r;
         if (Ran())
         {
             ranAlready.Add(r.Id);
-            return r.HandledAt >= r.FireAt ? r : r with { HandledAt = r.FireAt };
+            return MarkRun(r);
         }
         return r.NeedsHandling(at) && r.HandlingAt(at.Since(r.FireAt), allowed: true) == global::AgentReminders.Reminder.Handling.Run
             ? r with { HandledAt = at } : r;

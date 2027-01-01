@@ -682,19 +682,19 @@ public sealed class FollowupTests
     [Fact]
     public async Task NoOrderOfActionsRunsAPlannedTimeTwice()
     {
-        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 12, 13, 14, 14];
-        var (byItself, undone) = (0, 0);
+        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 12, 13, 14, 14, 15, 15];
+        var (byItself, undone, movedBack) = (0, 0, 0);
         for (var seed = 0; seed < 200; seed++)
         {
             var random = new Random(seed);
             using var folder = new TestFolder();
             var clock = new Clock();
             var gate = new TaskCompletionSource<(string?, string)>();
-            var ran = new HashSet<(DateTimeOffset, string)>();
+            var ran = new HashSet<(DateTimeOffset Due, DateTimeOffset Fire)>();
             var story = new List<string>();
-            var lost = new HashSet<(DateTimeOffset, string)>();
+            var lost = new HashSet<(DateTimeOffset Due, DateTimeOffset Fire)>();
             string? wrong = null;
-            ((DateTimeOffset, string) What, bool Snoozed)? now = null;
+            (DateTimeOffset Due, DateTimeOffset Fire)? now = null;
             TaskCompletionSource<(string?, string)>? other = null;
             var fake = new ModelFakes();
             fake.OnLaunch = async (r, request) =>
@@ -706,17 +706,19 @@ public sealed class FollowupTests
                     return await (other = new()).Task;
                 }
                 if (request.RunID is { } id) Files.Claim(AgentRun.StartedPath(folder["runs"], id));
-                story.Add($"{(request.Automatic ? "RAN BY ITSELF" : "RAN")} {(r.DueAt - DateTimeOffset.UnixEpoch).TotalSeconds % 10000:0.##} {r.Prompt}");
+                var fire = (r.DueAt, r.FireAt);
+                story.Add($"{(request.Automatic ? "RAN BY ITSELF" : "RAN")} {r.DueAt:HH:mm:ss}/{r.FireAt:HH:mm:ss} {r.Prompt}");
                 if (request.Automatic) byItself++;
-                if (request.Automatic && (ran.Contains((r.DueAt, r.Prompt)) || lost.Contains((r.DueAt, r.Prompt)))) wrong ??= "twice";
-                lost.Remove((r.DueAt, r.Prompt)); // the user decided
-                now = ((r.DueAt, r.Prompt), false);
+                if (request.Automatic && (ran.Contains(fire) || lost.Contains(fire))) wrong ??= "twice";
+                lost.Remove(fire); // the user decided
+                now = fire;
                 var result = await gate.Task;
-                if (result.Item1 is null && now?.Snoozed == false) ran.Add((r.DueAt, r.Prompt));
+                if (result.Item1 is null) ran.Add(fire);
                 now = null;
                 return result;
             };
             var row = Row(folder, clock) with { DueAt = clock.Now.Plus(60) };
+            var dueDates = new SortedSet<DateTimeOffset> { row.DueAt };
             var file = Seed(folder, row, Row(folder, clock, "bbbb2222") with { DueAt = clock.Now.Plus(random.Next(20, 400)) });
             var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
             store.Start();
@@ -724,11 +726,29 @@ public sealed class FollowupTests
             {
                 var launches = fake.Launches.Count;
                 var action = often[random.Next(often.Length)];
-                story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other", "auto" }[action]);
+                story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other", "auto", "move back" }[action]);
                 switch (action)
                 {
                     case 0: _ = store.Run(row.Id, shown: store.Reminder(row.Id)); break;
-                    case 1: store.Save(row.Id, r => r with { DueAt = clock.Now.Plus(random.Next(1, 200) + step / 100.0) }); break; // never the same time twice
+                    case 1:
+                        if (store.Save(row.Id, r => r with { DueAt = clock.Now.Plus(random.Next(1, 200)) }) is null &&
+                            store.Reminder(row.Id) is { } moved)
+                        {
+                            dueDates.Add(moved.DueAt);
+                            story.Add($"to {moved.DueAt:HH:mm:ss}");
+                        }
+                        break;
+                    case 15:
+                        if (store.Reminder(row.Id) is not { Status: ReminderStatus.Scheduled } current) break;
+                        var earlier = dueDates.Where(due => due > clock.Now && due != current.DueAt).ToArray();
+                        if (earlier.Length == 0) break;
+                        var back = earlier[random.Next(earlier.Length)];
+                        if (store.Save(row.Id, r => r with { DueAt = back }) is null)
+                        {
+                            movedBack++;
+                            story.Add($"to {back:HH:mm:ss}");
+                        }
+                        break;
                     case 2: store.Save(row.Id, r => r with { Prompt = $"Prompt {step}" }); break;
                     case 3: store.Delete([row.Id]); break;
                     case 4: store.Close([row.Id], ReminderStatus.Dismissed); break;
@@ -744,17 +764,17 @@ public sealed class FollowupTests
                         ended.SetResult((action == 8 ? null : "Example failure", ""));
                         for (var i = 0; i < 20; i++) await Task.Yield();
                         break;
-                    case 10:
-                        if (!store.Snooze([row.Id], clock.Now.Plus(random.Next(10, 90)))) break;
-                        ran.Clear(); // the user asks for it once more
-                        if (now is { } running) now = running with { Snoozed = true };
-                        break;
+                    case 10: store.Snooze([row.Id], clock.Now.Plus(random.Next(10, 90))); break;
                     case 14: store.Save(row.Id, r => r with { Auto = !r.Auto }); break;
                     case 13: other?.TrySetResult((null, "")); for (var i = 0; i < 20; i++) await Task.Yield(); break;
                     case 11: clock.Now = clock.Now.Plus(random.Next(1, 90)); store.Tick(); break;
                     default:
                         store.Dispose(); // what ran now never gets an answer, and nobody knows how far it came
-                        if (now is { } cut) lost.Add(cut.What);
+                        if (now is { } cut) lost.Add(cut);
+                        // Only the fire currently on disk can carry a completed run across restart.
+                        var saved = store.Reminder(row.Id);
+                        ran.RemoveWhere(fire => saved is not { Status: ReminderStatus.Scheduled } ||
+                            fire != (saved.DueAt, saved.FireAt));
                         (now, gate) = (null, new());
                         store = fake.Store(new(file.Path, lockWait: TimeSpan.Zero), clock, prefs: On(), home: folder.Path);
                         store.Start();
@@ -764,6 +784,6 @@ public sealed class FollowupTests
             store.Dispose();
             Assert.True(wrong is null, $"{wrong}, seed {seed}: {string.Join(", ", story)}");
         }
-        Assert.True(byItself > 50 && undone > 500, $"{byItself} {undone}");
+        Assert.True(byItself > 50 && undone > 500 && movedBack > 0, $"{byItself} {undone} {movedBack}");
     }
 }
