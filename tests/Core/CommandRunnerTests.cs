@@ -113,7 +113,7 @@ public sealed class CommandRunnerTests : IDisposable
     public async Task AProgramLeftInTheBackgroundSurvivesWithoutHoldingTheRun()
     {
         var command = OperatingSystem.IsWindows()
-            ? $"Start-Process -NoNewWindow -FilePath '{CommandRunner.PowerShell(Env(), Cwd)}' -ArgumentList '-NoProfile','-EncodedCommand','{CommandRunner.EncodedCommand("Start-Sleep -Seconds 3; [IO.File]::WriteAllText($pwd.Path + ''/done'', ''ok'')".Replace("''", "'", StringComparison.Ordinal))}'; exit 0"
+            ? $"Start-Process -NoNewWindow -FilePath '{CommandRunner.PowerShell(Env(), Cwd)}' -ArgumentList '-NoProfile','-EncodedCommand','{Convert.ToBase64String(Encoding.Unicode.GetBytes("Start-Sleep -Seconds 3; [IO.File]::WriteAllText($pwd.Path + '/done', 'ok')"))}'; exit 0"
             : """(sleep 3; printf ok > done) & exit 0""";
         var clock = Stopwatch.StartNew();
         Assert.Equal(new CommandResult(0, false), await Runner().Run(command, Cwd, Log));
@@ -134,12 +134,12 @@ public sealed class CommandRunnerTests : IDisposable
     public void PowerShellEncodesTheWholeCommandWithinTheWindowsLimit()
     {
         var input = LaunchPlannerTests.Hostile + new string('x', Reminder.CommandMaxBytes - Encoding.UTF8.GetByteCount(LaunchPlannerTests.Hostile));
-        var encoded = CommandRunner.EncodedCommand(input);
-        var script = Encoding.Unicode.GetString(Convert.FromBase64String(encoded));
+        var line = CommandRunner.Bootstrap(input);
+        Assert.DoesNotContain(line, c => c is '"' or '\r' or '\n' || c > 126);
+        var script = Encoding.UTF8.GetString(Convert.FromBase64String(line.Split('\'')[1]));
         Assert.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes(input)), script);
         Assert.DoesNotContain(LaunchPlannerTests.Hostile, script);
-        Assert.True(CommandLine.Join([@"C:\Program Files\PowerShell\7\pwsh.exe", "-NoLogo", "-NoProfile",
-            "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", encoded]).Length < CommandLine.Limit);
+        Assert.True(CommandLine.Join([@"C:\Program Files\PowerShell\7\pwsh.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", line]).Length < CommandLine.Limit);
     }
 
     public void Dispose() => test.Dispose();

@@ -27,13 +27,13 @@ internal sealed class CommandRunner : ICommandRunner
     internal static ValueList<string> Line(string command, string cwd, IReadOnlyDictionary<string, string> env)
     {
         if (!OperatingSystem.IsWindows()) return ["/bin/sh", "-c", command];
-        // Text: with an encoded command Windows PowerShell 5.1 writes errors and progress as XML otherwise.
-        return [PowerShell(env, cwd), "-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", EncodedCommand(command)];
+        // Not -EncodedCommand: Windows PowerShell 5.1 then writes its errors as XML, whatever -OutputFormat says.
+        return [PowerShell(env, cwd), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", Bootstrap(command)];
     }
 
-    internal static string EncodedCommand(string command)
+    /// <summary>One line without a double quote, a line break or a character of the command itself: nothing on the way can read it as its own.</summary>
+    internal static string Bootstrap(string command)
     {
-        // An inner UTF-8 encoding keeps an 8 KB command below the Windows argument limit after PowerShell's UTF-16 encoding.
         var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(command));
         var script = $$"""
             $ProgressPreference = 'SilentlyContinue'
@@ -57,7 +57,7 @@ internal sealed class CommandRunner : ICommandRunner
                 exit 1
             }
             """;
-        return Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        return $"& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(script))}'))))";
     }
 
     private CommandResult RunCommand(string command, string cwd, string log)

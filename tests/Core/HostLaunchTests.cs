@@ -57,7 +57,7 @@ public sealed partial class HostLaunchTests : IDisposable
         if (OperatingSystem.IsWindows())
         {
             Assert.True(Path.IsPathFullyQualified(shell[0]));
-            Assert.Equal(["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand"], shell[1..]);
+            Assert.Equal(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"], shell[1..]);
         }
         else Assert.Equal(["/bin/sh", "-c"], shell);
     }
