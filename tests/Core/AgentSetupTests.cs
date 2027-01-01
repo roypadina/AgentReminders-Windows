@@ -44,6 +44,39 @@ public sealed class AgentSetupTests : IDisposable
         Assert.True(Directory.Exists(other));
     }
 
+    [Fact]
+    public void RemovingClaudeSkillKeepsOtherFilesInItsFolder()
+    {
+        var config = test.Folder("claude");
+        AgentSetup.InstallClaude(config);
+        var extra = test.Write("keep", "claude", "skills", "agent-reminders", "other.txt");
+        AgentSetup.UninstallClaude(config);
+        Assert.False(AgentSetup.IsClaudeInstalled(config));
+        Assert.Equal("keep", File.ReadAllText(extra));
+        File.Delete(extra);
+        AgentSetup.UninstallClaude(config);
+        Assert.False(Directory.Exists(AgentSetup.SkillFolder(config)));
+    }
+
+    [Theory]
+    [InlineData(AgentSetup.CodexStart)]
+    [InlineData(AgentSetup.CodexEnd)]
+    [InlineData(AgentSetup.CodexEnd + "\n" + AgentSetup.CodexStart)]
+    [InlineData(AgentSetup.CodexStart + "\n" + AgentSetup.CodexStart + "\n" + AgentSetup.CodexEnd)]
+    [InlineData(AgentSetup.CodexStart + "\n" + AgentSetup.CodexEnd + "\n" + AgentSetup.CodexEnd)]
+    [InlineData(AgentSetup.CodexStart + "\n" + AgentSetup.CodexEnd + "\n" + AgentSetup.CodexStart + "\n" + AgentSetup.CodexEnd)]
+    public void CodexRefusesInvalidMarkersWithoutChangingTheFile(string markers)
+    {
+        var before = "# My rules\n" + markers + "\nKeep this text.\n";
+        var file = test.Write(before, "codex", "AGENTS.md");
+        var home = test["codex"];
+        var install = Assert.Throws<AgentSetup.SetupError>(() => AgentSetup.InstallCodex(home));
+        Assert.Contains("markers", install.Message);
+        var uninstall = Assert.Throws<AgentSetup.SetupError>(() => AgentSetup.UninstallCodex(home));
+        Assert.Contains("markers", uninstall.Message);
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
     [Fact(Skip = "Symbolic links require Windows Developer Mode", SkipWhen = nameof(IsWindows), SkipType = typeof(AgentSetupTests))]
     public void ClaudeConfigFollowsSymlinks()
     {

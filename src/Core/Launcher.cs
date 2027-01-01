@@ -71,5 +71,14 @@ internal sealed record LaunchSettings
     }
 
     internal static LaunchSettings Saved(Prefs? prefs = null) => new((prefs ?? Prefs.File()).Snapshot());
+    /// <summary>A missing settings file takes the defaults. A malformed file has no usable snapshot.</summary>
+    internal static LaunchSettings? CliSnapshot(string? path = null)
+    {
+        path ??= Prefs.DefaultPath;
+        AppHome.Guard(path);
+        if (Files.Read(path) is not { } data) return new();
+        return Json.TryParse(data) is JsonObject saved ? new(saved) : null;
+    }
+
     internal string Command(AgentKind agent) => agent == AgentKind.Claude ? ClaudeCommand : CodexCommand;
 }

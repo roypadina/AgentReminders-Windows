@@ -64,6 +64,29 @@ internal static class Json
         catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException) { throw new DecodeException("not JSON: " + e.Message, e); }
     }
 
+    /// <summary>Finds the first top-level key without decoding any other values.</summary>
+    internal static JsonNode? TopLevelProperty(ReadOnlySpan<byte> data, ReadOnlySpan<byte> name)
+    {
+        if (data.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) data = data[3..];
+        try
+        {
+            var reader = new Utf8JsonReader(data, new JsonReaderOptions { MaxDepth = int.MaxValue, AllowTrailingCommas = true });
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var matches = reader.ValueTextEquals(name);
+                reader.Read();
+                if (matches) return Node(ref reader);
+                reader.Skip();
+            }
+            return null;
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException)
+        {
+            throw new DecodeException("not JSON: " + e.Message, e);
+        }
+    }
+
     internal static JsonNode? Parse(string text) => Parse(Encoding.UTF8.GetBytes(text));
 
     /// <summary>Null instead of an error: Swift's `try? JSONSerialization.jsonObject`.</summary>

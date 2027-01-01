@@ -65,12 +65,15 @@ internal static class AgentSetup
     {
         var folder = SkillFolder(config);
         AppHome.Guard(folder);
-        if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        if (!Files.Delete(Path.Combine(folder, "SKILL.md")))
+            throw new SetupError($"The Claude Code skill in {folder} could not be removed");
+        if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any())
+            Directory.Delete(folder);
     }
 
     internal static bool IsCodexInstalled(string home)
     {
-        try { return ReadAgents(AgentsFile(home)).Contains(CodexStart, StringComparison.Ordinal); }
+        try { return BlockRange(ReadAgents(AgentsFile(home)), AgentsFile(home)) is not null; }
         catch (SetupError) { return false; }
     }
 
@@ -82,10 +85,11 @@ internal static class AgentSetup
         if (new FileInfo(original).LinkTarget is not null && !File.Exists(file) && !Directory.Exists(file))
             throw new SetupError($"{original} is a symlink to a missing file; nothing was changed");
         var text = ReadAgents(file);
+        var existing = BlockRange(text, file);
         RequireWritable(file);
         var newline = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
         var block = CodexBlock.Replace("\n", newline, StringComparison.Ordinal);
-        var updated = BlockRange(text) is { } range
+        var updated = existing is { } range
             ? text[..range.Start] + block + text[range.End..]
             : text + (text.Length == 0 || text.EndsWith(newline + newline, StringComparison.Ordinal) ? ""
                 : text.EndsWith(newline, StringComparison.Ordinal) ? newline : newline + newline) + block + newline;
@@ -96,7 +100,7 @@ internal static class AgentSetup
     {
         var file = AppHome.Resolved(AgentsFile(home));
         var text = ReadAgents(file);
-        if (BlockRange(text) is not { } range) return;
+        if (BlockRange(text, file) is not { } range) return;
         RequireWritable(file);
         var after = NewlineAfter(text.AsSpan(range.End));
         var before = NewlineBefore(text.AsSpan(0, range.Start));
@@ -128,12 +132,16 @@ internal static class AgentSetup
         catch (UnauthorizedAccessException) { throw new SetupError($"{file} is read-only; nothing was changed"); }
     }
 
-    internal static (int Start, int End)? BlockRange(string text)
+    private static (int Start, int End)? BlockRange(string text, string file)
     {
         var start = text.IndexOf(CodexStart, StringComparison.Ordinal);
-        if (start < 0) return null;
-        var end = text.IndexOf(CodexEnd, start + CodexStart.Length, StringComparison.Ordinal);
-        return end < 0 ? null : (start, end + CodexEnd.Length);
+        var end = text.IndexOf(CodexEnd, StringComparison.Ordinal);
+        if (start < 0 && end < 0) return null;
+        if (start < 0 || end < start + CodexStart.Length ||
+            start != text.LastIndexOf(CodexStart, StringComparison.Ordinal) ||
+            end != text.LastIndexOf(CodexEnd, StringComparison.Ordinal))
+            throw new SetupError($"{file} has incomplete, duplicate or out-of-order Agent Reminders markers; nothing was changed");
+        return (start, end + CodexEnd.Length);
     }
 
     private static void RequireFolder(string folder, string name)
