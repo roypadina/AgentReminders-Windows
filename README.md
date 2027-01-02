@@ -53,7 +53,7 @@ Use `list --json` to find a reminder, `show <id> --plan --json` to see what woul
 
 ## Data and privacy
 
-- Reminders and settings are local in `%LOCALAPPDATA%\AgentReminders\reminders.json` and `settings.json`. The `runs` folder alongside them holds launch prompts and command output. Prompts and commands are readable by your Windows account. Keep secrets out of them.
+- Reminders and settings are local in `%LOCALAPPDATA%\AgentReminders\reminders.json` and `settings.json`. The file `reminders-runs.json` records which reminders may have run. The `runs` folder alongside them holds launch prompts and command output. Prompts and commands are readable by your Windows account. Keep secrets out of them.
 - **Notification History is kept on this PC** in `notices.jsonl` beside the reminder store, for 7 days by default. It keeps titles, outcomes and the references needed to find current reminders. It is never sent anywhere.
 - Phone push is optional. When configured, ntfy receives the reminder title, action, folder name and how late the reminder is. Tokens are encrypted for your Windows account.
 - Official builds can send one anonymous report a day, after the first 24 hours: a random installation ID, the date, app and Windows versions, processor type, language, installation age, settings as on, off or a choice, grouped totals, counts such as reminders created or runs that worked, and which of my other Windows apps are installed. It has no titles, prompts, commands, notes, session IDs, folders, server addresses or topics. Turn it off in Welcome or **Settings › General › Usage Data**, which also deletes the ID and the counts not sent yet. **Show the last report** there shows what was sent.

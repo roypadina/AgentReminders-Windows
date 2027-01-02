@@ -23,6 +23,7 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
     internal static readonly TimeSpan StartupWindow = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WordsLimit = TimeSpan.FromSeconds(1);
     private static readonly string[] RunFiles = [".json", ".prompt.md", ".claimed", ".started", ".exit", ".error", ".words", ".lock"];
+    private const string Unconfirmed = "The agent has not confirmed that it started. Check the terminal before trying again.";
     internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(15);
     internal Func<IReadOnlyDictionary<string, string>> UserEnvironment { get; init; } = AgentRun.UserEnvironment;
 
@@ -64,6 +65,7 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new($"Couldn't write the run files: {e.Message}"); }
 
+        var dispatched = false;
         try
         {
             if (plan.Launcher == Launcher.Vscode)
@@ -85,13 +87,19 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
                 if (Paths.Variable(inherited, key) is { } value) env[key] = value;
             using var starter = StartedProgram.Start(line, plan.Launcher == Launcher.Custom ? plan.Cwd : runsDir, env,
                 plan.Launcher == Launcher.Powershell && plan.Focus == OpenFocus.Keep);
+            dispatched = true;
             return await Follow(plan.RunID, starter);
         }
-        catch (Exception e) when (e is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception e) when (e is Win32Exception or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or TimeoutException)
         {
-            try { Files.Claim(AgentRun.ClaimedPath(runsDir, plan.RunID)); }
+            if (dispatched) return new($"{Unconfirmed} {e.Message}", Doubt: true);
+            try
+            {
+                if (Files.Claim(AgentRun.ClaimedPath(runsDir, plan.RunID)))
+                    return new($"Couldn't start the launcher: {e.Message}");
+            }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            return new($"Couldn't start the launcher: {e.Message}");
+            return new($"{Unconfirmed} {e.Message}", Doubt: true);
         }
     }
 
@@ -107,7 +115,8 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             {
                 // The agent may have written .started while we were reading .exit.
                 if (File.Exists(started)) break;
-                return new(StartError(id, beforeStart.Status));
+                return beforeStart.Status == AgentRun.NotStarted
+                    ? new(StartError(id, beforeStart.Status)) : new(Unconfirmed, Doubt: true);
             }
             var failed = starter.Wait(TimeSpan.Zero) && starter.ExitCode != 0;
             if (failed || clock.Elapsed >= Limit)
@@ -117,18 +126,20 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
                 if (Exit(id) is { } afterLock)
                 {
                     if (File.Exists(started)) break;
-                    return new(StartError(id, afterLock.Status));
+                    return afterLock.Status == AgentRun.NotStarted
+                        ? new(StartError(id, afterLock.Status)) : new(Unconfirmed, Doubt: true);
                 }
                 if (starting is null)
                 {
                     // agent-run is already starting the agent. Wait for its answer before inviting a second launch.
                     heldSince ??= clock.Elapsed;
                     if (clock.Elapsed - heldSince >= Limit)
-                        return new("The agent has not confirmed that it started. Check the terminal before trying again.", Doubt: true);
+                        return new(Unconfirmed, Doubt: true);
                 }
                 else
                 {
-                    Files.Claim(claimed);  // Blocks a terminal that has not yet reached agent-run.
+                    // Only our own claim blocks a terminal that has not yet reached agent-run.
+                    if (!Files.Claim(claimed)) return new(Unconfirmed, Doubt: true);
                     if (failed) return new($"The launcher exited with status {starter.ExitCode} before the agent started");
                     return new($"The agent did not start within {Limit.TotalSeconds:0} seconds. Check the terminal and try again.");
                 }
@@ -143,7 +154,7 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             {
                 if (exit.Status == 0 || exit.Seconds >= StartupWindow.TotalSeconds) return new(null);
                 return new(await Words(id) is { Length: > 0 } words ? $"The agent ended at once (status {exit.Status}): {words}"
-                    : $"The agent exited with status {exit.Status}. Check the terminal for details.");
+                    : $"The agent exited with status {exit.Status}. Check the terminal for details.", Doubt: true);
             }
             if (clock.Elapsed >= StartupWindow) return new(null);
             await Task.Delay(50);
@@ -245,8 +256,8 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         AppHome.Guard(runsDir);
-        var entries = ClaudeSessions.Entries(runsDir).ToArray();
-        HashSet<string>? claimed = null;
+        var entries = ClaudeSessions.Entries(runsDir);
+        HashSet<string>? legacyTokens = null;
         foreach (var path in entries)
         {
             // Only files this launcher made. Logs and anything another feature keeps are its own to prune.
@@ -255,13 +266,24 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             if (!AgentRun.IsValidID(id) || !RunFiles.Contains(name[id.Length..])) continue;
             try
             {
-                // A claim that is still open needs to know whether its run had started.
-                if (name.EndsWith(".started", StringComparison.Ordinal) && (claimed ??= entries.Where(x => x.EndsWith(".claim", StringComparison.Ordinal))
-                    .Select(x => Files.Read(x, TimeSpan.Zero) is { } token ? ReminderStore.ReadClaimToken(token).Id : "").ToHashSet(StringComparer.Ordinal)).Contains(id)) continue;
-                if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-                    now - File.GetLastWriteTimeUtc(path) > (name.EndsWith(".words", StringComparison.Ordinal) ? KeepWords : Keep)) Files.Delete(path, TimeSpan.Zero);
+                if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                    now - File.GetLastWriteTimeUtc(path) <= (name.EndsWith(".words", StringComparison.Ordinal) ? KeepWords : Keep)) continue;
+                if (name.EndsWith(".started", StringComparison.Ordinal) && (legacyTokens ??= LegacyTokens(entries)).Contains(id)) continue;
+                Files.Delete(path, TimeSpan.Zero);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    private static HashSet<string> LegacyTokens(string[] files)
+    {
+        var tokens = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in files)
+        {
+            if (ReminderStore.ParseClaim(Path.GetFileName(path)) is null ||
+                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+            if (Files.Read(path, TimeSpan.Zero) is { } bytes) tokens.Add(ReminderStore.ClaimToken(bytes));
+        }
+        return tokens;
     }
 }

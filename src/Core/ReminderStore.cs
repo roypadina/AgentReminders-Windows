@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace AgentReminders;
 
@@ -12,7 +14,13 @@ internal sealed class ReminderStore
     private readonly bool repair;
     private readonly TimeSpan? lockWait;
     private ReminderFile last = new();
-    private bool loggedRunRecordProblem;
+    private byte[]? cachedRecordBytes;
+    private RunRecord? cachedRecord;
+    private (byte[]? Previous, byte[]? Written, string? Backup)? pendingRestore;
+    internal string? LostRuns { get; set; }
+    internal bool NeedsRunRecovery { get; private set; }
+    internal Action? BeforeWritingRunRecord { get; set; }
+    internal Action? BeforeReplacingReminders { get; set; }
     internal string? Path { get; }
     internal string? Failure { get; private set; }
     internal string? Busy { get; private set; }
@@ -37,45 +45,30 @@ internal sealed class ReminderStore
 
     internal string? RunsDirectory => Folder is { } folder ? System.IO.Path.Combine(folder, "runs") : null;
 
-    internal string? ClaimPath(Reminder r) => RunsDirectory is { } folder &&
-        Reminder.LogName(r.Id, r.FireAt) is not null
-        ? System.IO.Path.Combine(folder, FormattableString.Invariant($"auto-{System.IO.Path.GetFileName(Path)}-{r.Id}-{r.DueAt.UtcTicks}-{r.FireAt.UtcTicks}.claim"))
-        : null;
+    private enum RecordStatus { Missing, Ready, Damaged, Refused }
 
-    private const string ClosedHistoryClaim = "\nclosed-history";
-
-    internal static byte[] ClaimToken(string id, bool fromClosed = false) =>
-        Encoding.UTF8.GetBytes(fromClosed ? id + ClosedHistoryClaim : id);
-
-    internal static (string Id, bool FromClosed) ReadClaimToken(byte[] bytes)
+    internal ReminderFile Load()
     {
-        var token = Encoding.UTF8.GetString(bytes);
-        return token.EndsWith(ClosedHistoryClaim, StringComparison.Ordinal)
-            ? (token[..^ClosedHistoryClaim.Length], true) : (token, false);
+        lock (gate)
+        {
+            Busy = null;
+            if (Path is null) return last with { };
+            var started = Stopwatch.GetTimestamp();
+            using var held = TakeLock();
+            // Every save replaces the whole file, so reading needs no lock when there is no right to take it.
+            if (held is null && Denied is null || !RestoreRecord(started, held is not null)) return last with { };
+            if (ReadFiles(started, repair && held is not null, out _, out _, out _, out var broken) is { } file)
+            {
+                if (broken && Failure is null && Busy is null && !MoveAsideReminders(started)) return last with { };
+                last = file;
+            }
+            return last with { };
+        }
     }
 
-    internal static string PlannedTime(string claim) => claim[..claim.LastIndexOf('-')];
-
-    /// <summary>The claims by planned time, whichever snooze of it they were for. Throws when the folder cannot be listed.</summary>
-    internal static ILookup<string, string> ClaimsByTime(string folder)
-    {
-        string[] files;
-        try { files = Directory.GetFiles(folder, "auto-*.claim"); }
-        catch (DirectoryNotFoundException) { files = []; }
-        // An earlier version ended the name with the planned time.
-        return files.SelectMany(file => new[] { (Time: PlannedTime(file), file), (Time: file[..^".claim".Length], file) })
-            .ToLookup(entry => entry.Time, entry => entry.file, StringComparer.Ordinal);
-    }
-
-    /// <summary>For a move before its time, a claim may belong to a run that is still starting or was cut off.</summary>
-    internal bool HasRunClaim(Reminder r, IReadOnlySet<string>? spent = null)
-    {
-        if (ClaimPath(r) is not { } path) return false;
-        try { return ClaimsByTime(System.IO.Path.GetDirectoryName(path)!)[PlannedTime(path)].Any(file => spent?.Contains(file) != true); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
-    }
-
-    internal ReminderFile Load(Action<ReminderFile>? underLock = null)
+    /// <summary>A throwing callback saves nothing. On lock failure the callback is never called.
+    /// Check Failure and Busy before acting on the result.</summary>
+    internal T? Mutate<T>(Func<ReminderFile, T> body)
     {
         lock (gate)
         {
@@ -83,42 +76,8 @@ internal sealed class ReminderStore
             if (Path is null)
             {
                 var memory = last with { };
-                underLock?.Invoke(memory);
+                var result = body(memory);
                 last = memory;
-                return last with { };
-            }
-            var started = Stopwatch.GetTimestamp();
-            using var held = TakeLock();
-            // Every save replaces the whole file, so reading needs no lock when there is no right to take it.
-            if (held is null && Denied is null) return last with { };
-            if (Read(Path, repair && held is not null, started) is { } file)
-            {
-                if (held is not null && ReadRunRecord() is { } previous)
-                {
-                    file.Runs = previous;
-                    underLock?.Invoke(file);
-                    file.Runs = SaveRunRecord(previous, file.Runs) ?? previous;
-                }
-                last = file;
-                return last with { };
-            }
-            return Busy is null ? new() : last with { };
-        }
-    }
-
-    /// <summary>A throwing callback saves nothing. On lock failure the callback is never called.
-    /// Check Failure and Busy before acting on the result.</summary>
-    internal T? Mutate<T>(Func<ReminderFile, T> body, bool forceWrite = false, Action<ReminderFile, bool>? finish = null)
-    {
-        lock (gate)
-        {
-            Busy = null;
-            if (Path is null)
-            {
-                var copy = last with { };
-                var result = body(copy);
-                finish?.Invoke(copy, true);
-                last = copy with { };
                 return result;
             }
 
@@ -129,107 +88,288 @@ internal sealed class ReminderStore
                 Busy ??= Denied;
                 return default;
             }
-            if (Read(Path, repair, started) is not { } loaded) return default;
-            // Give the old file the same sharing-violation wait budget as before.
-            var recordRead = Stopwatch.GetTimestamp();
-            var previousRuns = ReadRunRecord();
-            started += Stopwatch.GetTimestamp() - recordRead;
-            if (previousRuns is not null) loaded.Runs = previousRuns;
-            last = loaded;
+
+            if (!RestoreRecord(started, locked: true) || ReadFiles(started, repair, out var status, out var previous, out var claims, out var broken) is not { } loaded ||
+                Failure is not null || Busy is not null) return default;
             var file = loaded with { };
             var value = body(file);
-            var stagedRuns = file.Runs;
-            var recordWrite = Stopwatch.GetTimestamp();
-            var writtenRuns = SaveRunRecord(previousRuns, stagedRuns);
-            started += Stopwatch.GetTimestamp() - recordWrite;
-            var saved = !forceWrite && file.Version == loaded.Version && file.Reminders == loaded.Reminders || Write(file, Path, started);
-            if (finish is not null)
+            var marked = loaded.RunRecordVersion == RunRecord.CurrentVersion;
+            var lost = NeedsRunRecovery;
+            var changed = file.Version != loaded.Version || file.Reminders != loaded.Reminders;
+            var saveRuns = (repair || !(marked && lost)) &&
+                (file.Runs != loaded.Runs || changed && (!marked || status != RecordStatus.Ready) || repair && lost);
+            var path = RunRecordPath!;
+            string? moved = null;
+            byte[]? written = null;
+            var saved = false;
+            try
             {
-                finish(file, saved);
-                if (file.Runs != stagedRuns) writtenRuns = SaveRunRecord(writtenRuns, file.Runs);
+                if (saveRuns)
+                {
+                    var bytes = Json.Bytes(file.Runs.ToJson(), JsonStyle.Pretties);
+                    if (status == RecordStatus.Damaged)
+                    {
+                        VerifyRecord(path, previous);
+                        moved = Files.SetAside(path, System.IO.Path.GetFileNameWithoutExtension(path), Remaining(started), numbered: true);
+                    }
+                    SaveRecord(path, bytes, moved is null ? previous : null, started);
+                    written = bytes;
+                }
+                if (broken && !MoveAsideReminders(started)) return default;
+                // A crash before the second write leaves an unmarked list. Migration then keeps the record as evidence.
+                if (changed || saveRuns && !marked)
+                {
+                    file.RunRecordVersion = RunRecord.CurrentVersion;
+                    BeforeReplacingReminders?.Invoke();
+                    if (!Write(file, Path, started)) return value;
+                }
+                saved = true;
             }
-            if (saved) last = file with { Runs = writtenRuns ?? loaded.Runs };
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                SaveProblem(path, e);
+                return default;
+            }
+            finally
+            {
+                if (!saved && (written is not null || moved is not null))
+                {
+                    pendingRestore = (previous, written, moved);
+                    RestoreRecord(started, locked: true);
+                }
+            }
+            if (saveRuns)
+            {
+                NeedsRunRecovery = false;
+                if (repair && lost && loaded.Reminders.Count != 0)
+                    LostRuns = (moved is null ? "" : $"Agent Reminders moved it to {moved} beside it. ") +
+                        "Each automatic reminder waits for your click once, for it may have run already.";
+                foreach (var claim in claims) DeleteOldClaim(claim);
+                cachedRecordBytes = written;
+                cachedRecord = file.Runs;
+            }
+            if (!saveRuns && marked && lost) file.Runs = loaded.Runs; // CLI leaves a lost record to the app.
+            last = file;
             return value;
         }
     }
 
     internal void Mutate(Action<ReminderFile> body) => Mutate(file => { body(file); return true; });
 
-    /// <summary>Saves the file as it is: the only sure answer to whether a change could be saved now.</summary>
-    internal bool CanSave(Action<ReminderFile> stage, Action<ReminderFile, bool> finish)
+    private ReminderFile? ReadFiles(long started, bool mayRepair, out RecordStatus status, out byte[]? previous,
+        out string[] claims, out bool broken)
     {
-        var saved = false;
-        Mutate(file => { stage(file); return true; }, forceWrite: true, finish: (file, wrote) =>
+        status = RecordStatus.Refused;
+        previous = null;
+        claims = [];
+        var file = Read(Path!, mayRepair, started, out var source, out broken);
+        if (file is null) return null;
+        var path = RunRecordPath!;
+        status = ReadRecord(path, started, out var record, out previous);
+        file.Runs = record;
+        var marked = file.RunRecordVersion == RunRecord.CurrentVersion;
+        NeedsRunRecovery = marked ? status is RecordStatus.Missing or RecordStatus.Damaged : status == RecordStatus.Ready;
+        if (status == RecordStatus.Damaged && !marked) Failure ??= Unreadable(path);
+        if (Failure is not null || Busy is not null) return file;
+        if (!marked)
         {
-            saved = wrote;
-            finish(file, wrote);
-        });
-        return saved;
+            file.Runs = record.MovedOver(source);
+            try { (file.Runs, claims) = MoveClaims(file.Runs); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ReadProblem(RunsDirectory!, e); }
+        }
+        if (NeedsRunRecovery && (repair || !marked)) file.Runs = file.Runs.Lost(file.Reminders);
+        return file;
     }
 
-    // Shadow-only writes never wait on the shared lock or change the status of the reminders store.
-    internal bool TryChangeRunRecord(Func<RunRecord, RunRecord> change)
+    private RecordStatus ReadRecord(string path, long started, out RunRecord record, out byte[]? data)
     {
-        if (!gate.TryEnter()) return false;
+        record = new();
+        data = null;
         try
         {
-            if (Path is null)
-            {
-                last = last with { Runs = change(last.Runs) };
-                return true;
-            }
-            try
-            {
-                using var held = Files.TryLock(System.IO.Path.Combine(Folder!, "reminders.lock"), TimeSpan.Zero);
-                if (held is null) return false;
-                if (ReadRunRecord() is { } runs) SaveRunRecord(runs, change(runs));
-                return true;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException)
-            {
-                return false;
-            }
+            var info = RecordInfo(path);
+            if (info is null) return RecordStatus.Missing;
+            if (info.Length > 128 * 1024 * 1024) throw new IOException("the run record is too large");
+            data = Files.Read(path, Remaining(started));
+            if (data is null) return RecordStatus.Missing;
+            var decoded = cachedRecordBytes is not null && data.AsSpan().SequenceEqual(cachedRecordBytes)
+                ? cachedRecord! : RunRecord.FromJson(Json.Parse(data));
+            if (decoded.Version == 0) return RecordStatus.Missing;
+            cachedRecordBytes = data;
+            cachedRecord = record = decoded;
+            return RecordStatus.Ready;
         }
-        finally { gate.Exit(); }
+        catch (ReminderFile.ForeignFile) { Failure ??= Unreadable(path); }
+        catch (ReminderFile.TooNew newer) { ReportNewer(path, newer); }
+        catch (DecodeException) { return RecordStatus.Damaged; }
+        catch (FileNotFoundException) { return RecordStatus.Missing; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { ReadProblem(path, e); }
+        return RecordStatus.Refused;
     }
 
-    private RunRecord? ReadRunRecord()
+    private static FileInfo? RecordInfo(string path)
     {
-        try
-        {
-            var path = RunRecordPath!;
-            AppHome.Guard(path);
-            if (Files.Read(path, TimeSpan.Zero) is { } data) return RunRecord.FromJson(Json.Parse(data));
-            if (new FileInfo(path).LinkTarget is not null) throw new IOException("the run record link cannot be read");
-            return new();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecodeException or InvalidOperationException)
-        {
-            LogRunRecordProblem("read", e);
-            return null; // Leave an unreadable or foreign file for its owner.
-        }
+        FileAttributes attributes;
+        try { attributes = System.IO.File.GetAttributes(path); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
+            throw new IOException("the run record is not a regular file");
+        AppHome.Guard(path);
+        return new(path);
     }
 
-    private RunRecord? SaveRunRecord(RunRecord? previous, RunRecord next)
+    private static bool RecordMatches(string path, byte[]? original)
     {
-        if (previous is null || previous == next) return previous;
+        var current = RecordInfo(path) is null ? null : Files.Read(path, TimeSpan.Zero);
+        return original is null ? current is null : current is not null && original.AsSpan().SequenceEqual(current);
+    }
+
+    private static void VerifyRecord(string path, byte[]? original)
+    {
+        if (!RecordMatches(path, original)) throw new IOException("the run record changed while it was open");
+    }
+
+    private bool RestoreRecord(long started, bool locked)
+    {
+        if (pendingRestore is not { } restore) return true;
+        if (!locked) { Busy ??= Denied; return false; }
+        var path = RunRecordPath!;
         try
         {
-            Files.Write(RunRecordPath!, Json.Bytes(next.ToJson(), JsonStyle.Pretties), TimeSpan.Zero);
-            return next;
+            // Another copy may have saved since the failed put-back. Keep its newer record.
+            if (RecordMatches(path, restore.Written))
+            {
+                if (restore.Backup is { } name)
+                {
+                    var backup = System.IO.Path.Combine(Folder!, name);
+                    if (restore.Written is null) System.IO.File.Move(backup, path);
+                    else Files.Replace(backup, path, Remaining(started));
+                }
+                else if (restore.Previous is { } previous) SaveRecord(path, previous, restore.Written, started);
+                else System.IO.File.Delete(path);
+            }
+            pendingRestore = null;
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            LogRunRecordProblem("write", e);
-            return previous;
+            SaveProblem(path, e, restoring: true);
+            return false;
         }
     }
 
-    private void LogRunRecordProblem(string operation, Exception error)
+    private void SaveRecord(string path, byte[] bytes, byte[]? original, long started)
     {
-        if (loggedRunRecordProblem) return;
-        loggedRunRecordProblem = true;
-        Trace.TraceWarning($"Could not {operation} the run record ({error.GetType().Name}).");
+        BeforeWritingRunRecord?.Invoke();
+        Files.Write(path, bytes, Remaining(started), verify: () => VerifyRecord(path, original), create: original is null);
+    }
+
+    private (RunRecord, string[]) MoveClaims(RunRecord record)
+    {
+        var folder = RunsDirectory!;
+        var paths = new List<string>();
+        foreach (var (path, id, due, fire) in OldClaims())
+        {
+            paths.Add(path);
+            var result = RunRecord.Result.Started;
+            try
+            {
+                if (RecordInfo(path) is not null && Files.Read(path, TimeSpan.Zero) is { } bytes)
+                {
+                    var token = ClaimToken(bytes);
+                    if (!AgentRun.IsValidID(token) || !System.IO.File.Exists(AgentRun.StartedPath(folder, token)))
+                        result = RunRecord.Result.Waiting;
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // It may have started.
+            var r = new Reminder(id, "", due, due, "") { SnoozedUntil = fire };
+            record = record.Begin(r, RunRecord.Actor.App, result, fire, out _);
+        }
+        return (record, paths.ToArray());
+    }
+
+    private IEnumerable<(string Path, string Id, DateTimeOffset Due, DateTimeOffset Fire)> OldClaims()
+    {
+        var folder = RunsDirectory!;
+        var store = System.IO.Path.GetFileName(Path)!;
+        string[] files;
+        try
+        {
+            if ((System.IO.File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) yield break;
+            files = Directory.GetFiles(folder);
+        }
+        catch (Exception e) when (e is DirectoryNotFoundException or FileNotFoundException) { yield break; }
+        foreach (var path in files)
+            if (ParseClaim(System.IO.Path.GetFileName(path), store) is { } claim)
+                yield return (path, claim.Id, claim.Due, claim.Fire);
+    }
+
+    internal static (string Id, DateTimeOffset Due, DateTimeOffset Fire)? ParseClaim(string name, string? store = null)
+    {
+        const string prefix = "auto-", suffix = ".claim";
+        if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) return null;
+        var stem = name[prefix.Length..^suffix.Length];
+        var parts = stem.Split('-');
+        // An earlier version ended the name with the planned time.
+        for (var count = 2; count <= 3 && count < parts.Length; count++)
+        {
+            var index = parts.Length - count;
+            var id = parts[index];
+            if (Reminder.LogName(id, DateTimeOffset.UnixEpoch) is null || !TryClaimTime(parts[index + 1], out var due)) continue;
+            var ownerLength = parts.Take(index).Sum(part => part.Length + 1) - 1;
+            if (ownerLength == 0 || store is not null && !stem.AsSpan(0, ownerLength).Equals(store, StringComparison.OrdinalIgnoreCase)) continue;
+            var fire = due;
+            if (count == 2 || TryClaimTime(parts[^1], out fire)) return (id, due, fire);
+        }
+        return null;
+    }
+
+    internal static string ClaimToken(byte[] bytes)
+    {
+        const string closedHistory = "\nclosed-history";
+        var token = Encoding.UTF8.GetString(bytes);
+        return token.EndsWith(closedHistory, StringComparison.Ordinal) ? token[..^closedHistory.Length] : token;
+    }
+
+    private static bool TryClaimTime(string text, out DateTimeOffset time)
+    {
+        time = default;
+        if (!long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) || ticks > DateTimeOffset.MaxValue.Ticks)
+            return false;
+        time = new(ticks, TimeSpan.Zero);
+        return true;
+    }
+
+    internal void RemoveOldClaims(DateTimeOffset now)
+    {
+        if (last.RunRecordVersion != RunRecord.CurrentVersion || RunsDirectory is null) return;
+        foreach (var (path, _, _, _) in OldClaims())
+            if (now - System.IO.File.GetLastWriteTimeUtc(path) > TimeSpan.FromDays(7)) DeleteOldClaim(path);
+    }
+
+    private static void DeleteOldClaim(string path)
+    {
+        try { Files.Delete(path, TimeSpan.Zero); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static string Unreadable(string path) => $"{path} is unreadable; nothing was changed (fix the file or move it aside)";
+
+    private void ReportNewer(string path, ReminderFile.TooNew newer) =>
+        Failure ??= FormattableString.Invariant($"{path} is from a newer version of Agent Reminders (file version {newer.Version}); update Agent Reminders. Nothing was changed");
+
+    private void ReadProblem(string path, Exception e)
+    {
+        var problem = $"{path} could not be read ({e.Message}); nothing was changed";
+        // Access denied on the data file is permanent. Sharing violations can be retried.
+        if (e is IOException && Files.IsBusy(e)) Busy = problem;
+        else Failure ??= problem;
+    }
+
+    private void SaveProblem(string path, Exception e, bool restoring = false)
+    {
+        Busy = $"could not {(restoring ? "restore" : "save")} {path}: {e.Message}; nothing was changed";
+        if (e is UnauthorizedAccessException && !Files.CanCreateIn(Folder!)) Denied = DeniedText;
     }
 
     private string DeniedText => $"access denied: this program may not write to {Folder}; nothing was changed";
@@ -253,48 +393,64 @@ internal sealed class ReminderStore
     private TimeSpan? Remaining(long started) => lockWait is { } wait
         ? TimeSpan.FromTicks(Math.Max(0, (wait - Stopwatch.GetElapsedTime(started)).Ticks)) : null;
 
-    private ReminderFile? Read(string path, bool repair, long started)
+    private ReminderFile? Read(string path, bool repair, long started, out JsonNode? source, out bool broken)
     {
         AppHome.Guard(path);
+        source = null;
+        broken = false;
         byte[]? data;
         try { data = Files.Read(path, Remaining(started)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            var problem = $"{path} could not be read ({e.Message}); nothing was changed";
-            // Access denied on the data file is permanent. Sharing violations can be retried.
-            if (e is UnauthorizedAccessException || !Files.IsBusy(e)) Failure ??= problem;
-            else Busy = problem;
+            ReadProblem(path, e);
             return null;
         }
 
         if (data is null or { Length: 0 }) return new();
-        try { return Decode(data); }
+        try
+        {
+            CheckVersion(data);
+            source = Json.Parse(data);
+            return ReminderFile.FromJson(source);
+        }
         catch (ReminderFile.TooNew newer)
         {
-            Failure ??= FormattableString.Invariant($"{path} is from a newer version of Agent Reminders (file version {newer.Version}); update Agent Reminders. Nothing was changed");
+            ReportNewer(path, newer);
+            return null;
+        }
+        catch (ReminderFile.ForeignFile)
+        {
+            Failure ??= Unreadable(path);
             return null;
         }
         catch (DecodeException)
         {
             if (!repair)
             {
-                Failure ??= $"{path} is unreadable; nothing was changed (fix the file or move it aside)";
+                Failure ??= Unreadable(path);
                 return null;
             }
 
-            try
-            {
-                RepairedName = Files.SetAside(path, "reminders", Remaining(started));
-                Repaired = true;
-                return new();
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                var problem = $"{path} is unreadable and could not be moved to a recovery file ({e.Message}); nothing was changed";
-                if (e is IOException && Files.IsBusy(e)) Busy = problem;
-                else Failure ??= problem;
-                return null;
-            }
+            source = null;
+            broken = true;
+            return new();
+        }
+    }
+
+    private bool MoveAsideReminders(long started)
+    {
+        try
+        {
+            RepairedName = Files.SetAside(Path!, "reminders", Remaining(started));
+            Repaired = true;
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            var problem = $"{Path} is unreadable and could not be moved to a recovery file ({e.Message}); nothing was changed";
+            if (e is IOException && Files.IsBusy(e)) Busy = problem;
+            else Failure ??= problem;
+            return false;
         }
     }
 
@@ -307,8 +463,7 @@ internal sealed class ReminderStore
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            Busy = $"could not save {path}: {e.Message}; nothing was changed";
-            if (e is UnauthorizedAccessException && !Files.CanCreateIn(Folder!)) Denied = DeniedText;
+            SaveProblem(path, e);
             return false;
         }
     }
@@ -316,9 +471,14 @@ internal sealed class ReminderStore
     internal static byte[] Encode(ReminderFile file) => Json.Bytes(file.ToJson(), JsonStyle.Pretties);
     internal static ReminderFile Decode(ReadOnlySpan<byte> data)
     {
+        CheckVersion(data);
+        return ReminderFile.FromJson(Json.Parse(data));
+    }
+
+    private static void CheckVersion(ReadOnlySpan<byte> data)
+    {
         // Future fields may be unreadable to this build. Inspect the version before decoding any of them.
         var version = Json.TopLevelProperty(data, "version"u8) is { } value ? Json.Long(value) : ReminderFile.CurrentVersion;
         if (version > ReminderFile.CurrentVersion) throw new ReminderFile.TooNew(version);
-        return ReminderFile.FromJson(Json.Parse(data));
     }
 }

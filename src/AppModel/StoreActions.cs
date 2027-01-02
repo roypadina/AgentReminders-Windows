@@ -4,22 +4,21 @@ namespace AgentReminders;
 
 internal sealed partial class Store
 {
-    internal string? ChangeRefusal => File.Failure ?? File.Denied ?? (File.Busy is null ? null : BusyMessage);
+    internal string? ChangeRefusal => File.Failure ?? File.Denied ?? (File.Busy is null ? null : BusyText);
 
     private void ShowBusyAction()
     {
         if (File.Busy is null) return;
-        Panels.ShowNote("Nothing Changed", File.Denied ?? BusyMessage);
+        Panels.ShowNote("Nothing Changed", File.Denied ?? BusyText);
         NotifyChanged();
     }
 
-    private bool Apply(IEnumerable<string> ids, string undo, Func<Reminder, Reminder> operation, Why? why = null,
-        EndedBy who = EndedBy.You, IReadOnlyList<Reminder>? shown = null, ActionKind kind = ActionKind.None, Action<Reminder>? done = null)
+    private bool Apply(IEnumerable<string> ids, string undo, Func<Reminder, RunRecord, Reminder> operation, Why? why = null,
+        EndedBy who = EndedBy.You, IReadOnlyList<Reminder>? shown = null, ActionKind kind = ActionKind.None)
     {
         var stale = false;
         var wanted = ids.ToHashSet(StringComparer.Ordinal);
         var changed = new List<Reminder>();
-        var successors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!Commit(undo, (list, file) =>
         {
             // The file may have changed again after the UI checked the click.
@@ -34,13 +33,17 @@ internal sealed partial class Store
                 if (!wanted.Contains(r.Id)) continue;
                 try
                 {
-                    list[i] = operation(r);
-                    if (list[i] != r) changed.Add(r);
+                    list[i] = operation(r, file.Runs);
+                    if (list[i] == r) continue;
+                    changed.Add(r);
+                    if (undo == "Reopen")
+                        foreach (var turn in automaticQueue.Where(turn => turn.Notice.Id == r.Id))
+                            file.Runs = file.Runs.EndWaiting(turn.Entry);
                 }
                 catch (global::AgentReminders.Reminder.Refusal) { }
             }
-            FollowSeries(file, list, Now, r => launching.Contains(r.Id), successors);
-        }, resync: false, successors))
+            FollowSeries(file, list, Now, r => launching.Contains(r.Id));
+        }, resync: false))
         {
             ShowBusyAction();
             Sync(handle: false);
@@ -49,7 +52,6 @@ internal sealed partial class Store
         if (stale) { Sync(handle: false); return false; }
         if (why is { } reason)
             foreach (var r in changed) Panels.EndReminder(r, who, reason);
-        if (done is not null) changed.ForEach(done);
         Sync();
         return changed.Count > 0;
     }
@@ -59,7 +61,7 @@ internal sealed partial class Store
 
     internal bool Snooze(IEnumerable<string> ids, DateTimeOffset until, EndedBy who = EndedBy.You, Reminder? shown = null)
     {
-        if (!Apply(ids, "Snooze", r => r.Snoozed(until, Now), Why.Snoozed, who, shown is null ? null : [shown], ActionKind.Snooze)) return false;
+        if (!Apply(ids, "Snooze", (r, _) => r.Snoozed(until, Now), Why.Snoozed, who, shown is null ? null : [shown], ActionKind.Snooze)) return false;
         Count("snoozed");
         return true;
     }
@@ -72,7 +74,7 @@ internal sealed partial class Store
         var title = wanted.Length == 1 ? Reminder(wanted[0])?.Title : null;
         var failed = wanted.Any(failures.ContainsKey);
         var done = status == ReminderStatus.Done;
-        if (!Apply(wanted, done ? "Mark as Done" : "Dismiss", r => r.Closed(status, "user", Now),
+        if (!Apply(wanted, done ? "Mark as Done" : "Dismiss", (r, _) => r.Closed(status, "user", Now),
                 done ? Why.Acted : Why.Dismissed, who, shown, done ? ActionKind.Done : ActionKind.Dismiss)) return false;
         Count(done ? "done" : "dismissed");
         if (done) CountActed(failed);
@@ -87,7 +89,7 @@ internal sealed partial class Store
         return true;
     }
 
-    internal bool Reopen(IEnumerable<string> ids) => Apply(ids, "Reopen", r => r.Reopened());
+    internal bool Reopen(IEnumerable<string> ids) => Apply(ids, "Reopen", (r, _) => r.Reopened());
 
     internal bool Delete(IEnumerable<string> ids)
     {
@@ -167,7 +169,7 @@ internal sealed partial class Store
             {
                 Id = id, CreatedAt = Now.WholeSecond(), CreatedBy = "user", Status = ReminderStatus.Scheduled,
                 SnoozedUntil = null, ClosedAt = null, ClosedBy = "", LaunchedAt = null, LaunchedSessionID = null,
-                HandledAt = null, LastRunAt = null, LastRunFor = null, RanTimes = [], ExitStatus = null,
+                HandledAt = null, LastRunAt = null, ExitStatus = null,
             });
         });
         if (!saved || id is null) return null;
@@ -189,7 +191,7 @@ internal sealed partial class Store
             try
             {
                 var old = list[i];
-                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false, folderExists, HasRunAtPlannedTime);
+                list[i] = old.Edited(edit, Now, Home, checkUnusedFolder: false, folderExists);
                 if (old.DueAt != list[i].DueAt) moved = old;
             }
             catch (global::AgentReminders.Reminder.Refusal refusal) { problem = refusal.Message; }
@@ -204,24 +206,23 @@ internal sealed partial class Store
     internal bool SnoozeShown(IReadOnlyList<Reminder> shown, Remind.Option option)
     {
         var until = option.Date(clock.Now, Calendar);
-        if (!Apply(shown.Select(r => r.Id), "Snooze", r => r.Snoozed(until, Now),
+        if (!Apply(shown.Select(r => r.Id), "Snooze", (r, _) => r.Snoozed(until, Now),
                 Why.Snoozed, shown: shown, kind: ActionKind.Snooze)) return false;
         Count("snoozed");
         return true;
     }
 
-    internal bool ReopenShown(IReadOnlyList<Reminder> shown) => Apply(shown.Select(r => r.Id), "Reopen", r =>
+    internal bool ReopenShown(IReadOnlyList<Reminder> shown) => Apply(shown.Select(r => r.Id), "Reopen", (r, runs) =>
     {
         var reopened = r.Reopened();
         if (!reopened.Auto || reopened.State(Now) != ReminderState.Due) return reopened;
         if (running.GetValueOrDefault(r.Id)?.CanRunFromHistory == true)
-            return DeferClosedRoll(reopened, File.Path is null ? Now : Now.WholeSecond());
-        if (reopened.NeedsRoll(Now, Calendar) && r.CanRunFromHistory && File.HasRunClaim(r)) return reopened;
+            return reopened.NeedsRoll(Now, Calendar) ? reopened with { HandledAt = Now } : reopened;
         // Bring it back for a click, even if the repeat has a newer due time.
         var pending = new List<Reminder> { reopened };
-        global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar);
+        global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar, record: runs);
         return pending[0];
-    }, shown: shown, done: r => DropTurns(r.Id));
+    }, shown: shown);
 
     internal async Task<bool> CopyForAgent(string id, CopyFeedback feedback = CopyFeedback.Menu)
     {

@@ -46,7 +46,7 @@ public sealed class HistoryReviewTests
         var current = store.Reminder(r.Id)!;
         Assert.Equal(ReminderStatus.Scheduled, current.Status);
         Assert.Null(current.SnoozedUntil);
-        Assert.Equal(r.DueAt, current.LastRunFor);
+        Assert.True(file.Load().Runs.Blocks(current));
     }
 
     [Fact]
@@ -79,7 +79,7 @@ public sealed class HistoryReviewTests
         var current = store.Reminder(r.Id)!;
         Assert.Equal(ReminderStatus.Scheduled, current.Status);
         Assert.Equal(until, current.SnoozedUntil);
-        Assert.Null(current.LastRunFor);
+        Assert.Empty(store.File.Load().Runs.Runs);
         Assert.True(current.HandledAt >= until);
     }
 
@@ -136,12 +136,12 @@ public sealed class HistoryReviewTests
         Cli(folder, clock, file, "reopen", r.Id);
         Cli(folder, clock, file, "edit", r.Id, "--in", "10m");
         var moved = Assert.Single(file.Load().Reminders);
-        Assert.Contains(r.DueAt, moved.RanTimes);
+        Assert.True(file.Load().Runs.IsSpent(r));
         gate.SetResult(("Launch failed", ""));
         Assert.Equal("Launch failed", await running);
         var current = Assert.Single(file.Load().Reminders);
         Assert.Equal(moved.DueAt, current.DueAt);
-        Assert.DoesNotContain(r.DueAt, current.RanTimes);
+        Assert.False(file.Load().Runs.IsSpent(r));
         Assert.Equal(1, current.Repeating?.Left);
     }
 
@@ -177,12 +177,12 @@ public sealed class HistoryReviewTests
         var current = Assert.Single(store.Reminders);
         Assert.Equal(r.DueAt, current.DueAt);
         Assert.True(current.HandledAt >= current.FireAt);
-        Assert.Null(current.LastRunFor);
+        Assert.Empty(store.File.Load().Runs.Runs);
         Assert.Equal(1, current.Repeating?.Left);
     }
 
     [Fact]
-    public async Task MovingAPreviouslyRunClosedSlotSpendsItOnlyOnce()
+    public async Task MovingAPreviouslyRunClosedSlotKeepsTheEditedSchedulesBudget()
     {
         using var folder = new TestFolder();
         var clock = new Clock();
@@ -191,7 +191,8 @@ public sealed class HistoryReviewTests
         var file = new ReminderStore(folder["reminders.json"]);
         using var store = fake.Store(file, clock, home: folder.Path);
         var r = Reminder(folder, clock, repeating: true);
-        r = r with { LastRunFor = r.DueAt, HandledAt = r.DueAt };
+        r = r with { HandledAt = r.DueAt };
+        file.Mutate(data => data.Runs = data.Runs.Begin(r, RunRecord.Actor.User, RunRecord.Result.Ran, clock.Now, out _));
         store.Change(null, rows => rows.Add(r));
         store.Start();
         Assert.True(store.Close([r.Id], ReminderStatus.Dismissed));
@@ -203,7 +204,8 @@ public sealed class HistoryReviewTests
         Assert.Null(await running);
         var current = Assert.Single(file.Load().Reminders);
         Assert.Equal(clock.Now.Plus(600), current.DueAt);
-        Assert.Equal(0, current.Repeating?.Left);
+        Assert.Equal(1, current.Repeating?.Left);
+        Assert.True(file.Load().Runs.IsSpent(r));
     }
 
     [Fact]

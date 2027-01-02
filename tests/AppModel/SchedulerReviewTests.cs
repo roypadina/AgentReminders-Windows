@@ -337,8 +337,7 @@ public sealed class SchedulerReviewTests
         file.Mutate(data => data.Reminders = [changed]);
         release.SetResult((null, ""));
         await store.AutomaticDrain;
-        var expected = field == "due" ? changed : changed with { LastRunFor = r.FireAt };
-        Assert.Equal(expected, Assert.Single(file.Load().Reminders));
+        Assert.Equal(changed, Assert.Single(file.Load().Reminders));
         Assert.Contains(fakes.Announcements, message => message.Contains("Earlier run", StringComparison.Ordinal));
         Assert.Single(fakes.Launches);
     }
@@ -425,7 +424,7 @@ public sealed class SchedulerReviewTests
         await store.AutomaticDrain;
         Assert.Equal("output", File.ReadAllText(store.OutputLog(store.Reminder(r.Id)!)!));
         Assert.Equal(r.DueAt.Plus(-10), store.Reminder(r.Id)!.LastRunAt);
-        Assert.Equal(r.DueAt, Reminder.FromJson(store.Reminder(r.Id)!.ToJson()).LastRunFor);
+        Assert.True(store.File.Load().Runs.IsSpent(r));
         clock.Now = clock.Now.Plus(60);
         store.Tick();
         await store.AutomaticDrain;
@@ -504,30 +503,30 @@ public sealed class SchedulerReviewTests
     }
 
     [Fact]
-    public async Task AClaimAnotherProgramHoldsIsNoInterruption()
+    public async Task AResultWaitsForABusyRecordAndSettlesTheSameEntry()
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to delete a file that is open");
         using var folder = new TestFolder();
         var clock = new Clock();
-        var r = Minutely(1, clock.Now, folder);
-        IDisposable? held = null;
-        var fakes = new ModelFakes { OnCommand = (_, _, _) =>
-        {
-            held = Files.Lock(Assert.Single(Directory.GetFiles(folder["runs"], "*.claim")), TimeSpan.Zero);
-            return Task.FromResult((23, false));
-        } };
-        using var store = fakes.Store(Seed(folder["reminders.json"], r), clock, prefs: On(), home: folder.Path);
+        var r = Session(1, clock.Now);
+        var answer = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => answer.Task };
+        var file = Seed(folder["reminders.json"], r);
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
         store.Start();
-        await store.AutomaticDrain;
-        using (held)
+        var started = Assert.Single(file.Load().Runs.Runs);
+        Assert.Equal(RunRecord.Result.Started, started.Result);
+        using (Files.Lock(file.RunRecordPath!, TimeSpan.Zero))
         {
-            store.Tick();
-            store.Tick();
-            Assert.Equal("The command exited with status 23", store.Failures[r.Id].Message);
+            answer.SetResult((null, ""));
+            await store.AutomaticDrain;
+            Assert.True(store.ResultPending(r.Id));
+            Assert.Equal(ReminderStatus.Scheduled, store.Reminder(r.Id)!.Status);
         }
         store.Tick();
-        Assert.Empty(Directory.GetFiles(folder["runs"], "*.claim"));
-        Assert.Equal("The command exited with status 23", store.Failures[r.Id].Message);
+        store.Tick();
+        Assert.Equal(ReminderStatus.Done, store.Reminder(r.Id)!.Status);
+        Assert.Equal(started with { Result = RunRecord.Result.Ran }, Assert.Single(file.Load().Runs.Runs));
+        Assert.False(store.ResultPending(r.Id));
     }
 
     [Fact]
@@ -779,7 +778,7 @@ public sealed class SchedulerReviewTests
         using (var store = fakes.Store(file, clock, prefs: On(), home: folder.Path))
         {
             store.Start();
-            await WaitFor(() => Directory.EnumerateFiles(folder["runs"], "*.started").Any());
+            await WaitFor(() => file.Load().Runs.Runs.Any(run => run.Result == RunRecord.Result.Started));
         }
         var after = new ModelFakes();
         var calls = 0;
@@ -798,7 +797,7 @@ public sealed class SchedulerReviewTests
         Assert.Equal(1, calls);
         Assert.Equal(r.DueAt.Plus(60), reopened.Reminder(r.Id)!.DueAt);
         Assert.Equal("The command exited with status 23", reopened.Failures[r.Id].Message);
-        Assert.Empty(Directory.EnumerateFiles(folder["runs"], "*.claim"));
+        Assert.DoesNotContain(file.Load().Runs.Runs, run => run.Result == RunRecord.Result.Waiting);
     }
 
     private static async Task WaitFor(Func<bool> condition)
@@ -865,7 +864,7 @@ public sealed class SchedulerReviewTests
         };
         var file = Seed(folder["reminders.json"], first, next);
         var newest = next.DueAt.Plus(60);
-        var claims = new List<string>();
+        var attempts = new List<RunRecord.Run>();
         var logs = new List<string>();
         var release = new TaskCompletionSource<(string?, string)>();
         var fakes = new ModelFakes
@@ -873,7 +872,8 @@ public sealed class SchedulerReviewTests
             OnLaunch = (_, _) => release.Task,
             OnCommand = (_, _, log) =>
             {
-                claims.AddRange(Directory.GetFiles(folder["runs"], "*.claim"));
+                attempts.Add(Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id));
+                folder.Folder("runs");
                 logs.Add(log);
                 File.WriteAllText(log, "Test output");
                 return Task.FromResult((exit, false));
@@ -891,8 +891,10 @@ public sealed class SchedulerReviewTests
         var ran = Assert.Single(file.Load().Reminders, r => r.Id == next.Id);
         Assert.Equal(newest, ran.DueAt);
         Assert.Equal(exit, ran.ExitStatus);
-        Assert.EndsWith(FormattableString.Invariant($"-{newest.UtcTicks}-{newest.UtcTicks}.claim"), Assert.Single(claims));
-        Assert.Empty(Directory.GetFiles(folder["runs"], "*.claim"));
+        var attempt = Assert.Single(attempts);
+        Assert.Equal((newest, newest, RunRecord.Result.Started), (attempt.Due!.Value, attempt.Fire!.Value, attempt.Result));
+        Assert.Equal(attempt with { Result = exit == 0 ? RunRecord.Result.Ran : RunRecord.Result.Failed },
+            Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id));
         Assert.Equal(store.OutputLog(ran), Assert.Single(logs));
         Assert.Equal("Test output", File.ReadAllText(store.OutputLog(ran)!));
     }

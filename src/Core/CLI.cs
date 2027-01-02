@@ -420,7 +420,7 @@ internal static partial class CLI
                 if (r.Status != ReminderStatus.Scheduled) throw new Failure($"{r.Id}: {Reminder.Refusal.NotScheduled(r.Status).Message}");
                 var changed = Apply(o, r, adding: false, prompt, command);
                 Reminder edited;
-                try { edited = r.Edited(_ => changed, clock?.Now ?? now, Home, hasRunClaim: old => store.HasRunClaim(old)); }
+                try { edited = r.Edited(_ => changed, clock?.Now ?? now, Home); }
                 catch (Reminder.Refusal e) { throw new Usage(e.Message); }
                 file.Reminders = file.Reminders.SetItem(i, edited);
                 return edited;
@@ -585,7 +585,7 @@ internal static partial class CLI
             try { rows[i] = operation(rows[i]); }
             catch (Reminder.Refusal e) { throw new Failure($"{rows[i].Id}: {e.Message}"); }
             Dictionary<string, string> successors = [];
-            Reminder.FollowSeries(rows, now, calendar, successors: successors);
+            Reminder.FollowSeries(rows, now, calendar, successors: successors, runs: file.Runs);
             foreach (var (child, parent) in successors) file.Runs = file.Runs.Follow(child, parent);
             file.Reminders = rows.ToValueList();
             return rows[i];

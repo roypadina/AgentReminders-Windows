@@ -38,8 +38,9 @@ internal sealed partial class Store : IDisposable
     private readonly HashSet<string> skippedAutomatic = [];
     private readonly Dictionary<string, LaunchFailure> failures = [];
     private FolderWatch? watch;
+    private RunRecord runRecord = new();
     private bool started, disposed, draining, syncing, busyMutation, recoveredRunRecord;
-    private int busyMisses;
+    private int busyMisses, unreadableSettingsTicks;
     private string? shownFailure, shownPreferenceFailure;
     private JsonObject preferences = [];
     private DateTimeOffset lastPrune = Dates.DistantPast;
@@ -102,7 +103,9 @@ internal sealed partial class Store : IDisposable
     internal EditorRequest? Editing { get; private set; }
     internal DateTimeOffset? PausedUntil { get; private set; }
     internal bool IsPaused => PausedUntil > Now;
-    internal string? FileProblem => File.Failure ?? (busyMisses >= 3 ? (File.Denied is { } denied ? denied + "." : BusyMessage) : null);
+    internal string? FileProblem => File.Failure ?? (busyMisses >= 3 ? (File.Denied is { } denied ? denied + "." : BusyText) : null);
+    private string BusyText => File.Busy is { } busy && File.RunRecordPath is { } path &&
+        busy.Contains(path, StringComparison.Ordinal) ? busy : BusyMessage;
     internal bool ChangesOff => File.Failure is not null;
     internal Task AutomaticDrain { get; private set; } = Task.CompletedTask;
     internal string? BusyWith => pendingResults.Count != 0 ? "a run result is waiting to be saved"
@@ -130,8 +133,8 @@ internal sealed partial class Store : IDisposable
     internal Reminder? Reminder(string id) => Reminders.FirstOrDefault(r => r.Id == id);
     internal IEnumerable<Reminder> Due => Reminders.Where(r => r.State(Now) == ReminderState.Due).OrderBy(r => r.FireAt);
     internal IEnumerable<Reminder> Upcoming => Reminders.Where(r => r.Status == ReminderStatus.Scheduled && r.FireAt > Now).OrderBy(r => r.FireAt);
-    internal IEnumerable<Reminder> PanelDue => Due.Where(r => ResultPending(r.Id) || !RunningAutomatically(r.Id) &&
-        (failures.ContainsKey(r.Id) || !r.SeenThisFire && (PopupPrefs.Shows(PopupPrefs.Kind.Due, r) || LateNote(r) is not null)));
+    internal IEnumerable<Reminder> PanelDue => Due.Where(r => ResultPending(r.Id) || (!RunningAutomatically(r.Id) || File.Busy is not null) &&
+        (failures.ContainsKey(r.Id) || !r.SeenThisFire && (PopupPrefs.Shows(PopupPrefs.Kind.Due, r) || r.Auto || LateNote(r) is not null)));
 
     internal LaunchSettings Settings
     {
@@ -245,11 +248,9 @@ internal sealed partial class Store : IDisposable
         Now = clock.Now;
         if (started) TrimHistory();
         var loaded = Load(observe: started);
-        if (loaded)
-        {
-            FlushAbandonedTurns();
-            RetryRunResults();
-        }
+        if (loaded && AppMode == Mode.App && (!recoveredRunRecord || File.NeedsRunRecovery))
+            loaded = RecoverRunRecord();
+        if (loaded) RetryRunResults();
         if (loaded && AppMode == Mode.App && Now.Since(lastPrune) > 86_400 &&
             (Reminders.All(r => r.Status == ReminderStatus.Scheduled || Now.Since(r.ClosedAt ?? Now) <= global::AgentReminders.Reminder.KeepClosed)
              || Change(null, list => global::AgentReminders.Reminder.Prune(list, Now), resync: false)))
@@ -261,6 +262,7 @@ internal sealed partial class Store : IDisposable
                     try
                     {
                         var at = DateTimeOffset.UtcNow;
+                        File.RemoveOldClaims(at);
                         CommandRunner.RemoveOldLogs(runs, at);
                         TerminalLauncher.RemoveOldRuns(runs, at);
                     }
@@ -269,17 +271,17 @@ internal sealed partial class Store : IDisposable
         }
         if (loaded && busyMutation && !Reminders.Any(r => r.NeedsHandling(Now) || r.NeedsRoll(Now, Calendar)))
             ClearBusy();
-        Sync(handle: loaded && File.Busy is null);
+        Sync(handle: loaded && File.Busy is null, retireTurns: true);
         if (started && AppMode == Mode.App) UsageTick?.Invoke();
     }
 
     private bool Load(bool observe = false)
     {
-        if (ChangesOff) return false;
-        var loaded = File.Load(started && AppMode == Mode.App && !recoveredRunRecord ? RecoverRunRecord : null);
-        if (!CheckFile()) return false;
+        var loaded = File.Load();
+        var usable = CheckFile();
         var old = Reminders;
         Reminders = loaded.Reminders;
+        runRecord = loaded.Runs;
         if (observe)
         {
             foreach (var (id, mark) in global::AgentReminders.Reminder.AgentMarks(old, Reminders, Now))
@@ -295,14 +297,32 @@ internal sealed partial class Store : IDisposable
                     Panels.EndReminder(r, actor, current.Status == ReminderStatus.Dismissed ? Why.Dismissed : Why.Resolved);
             }
         }
-        return true;
+        return usable;
     }
 
-    private void RecoverRunRecord(ReminderFile file)
+    private bool RecoverRunRecord()
     {
-        var own = automaticQueue.Select(run => run.RecordID).Concat(activeRunRecords.Values).OfType<Guid>().ToHashSet();
-        file.Runs = file.Runs.CutOff(own).Prune(file.Reminders, Now);
+        Reminder[] cut = [];
+        var saved = Commit(null, (list, file) =>
+        {
+            if (recoveredRunRecord) return; // Only loss recovery is needed again.
+            var own = automaticQueue.Select(run => run.Entry).Concat(activeRunRecords.Values).ToHashSet();
+            var before = file.Runs;
+            var byID = list.ToLookup(r => r.Id, StringComparer.Ordinal);
+            file.Runs = before.DiscardWaiting(run => !own.Contains(run.Id) && !byID[run.Reminder].Any(run.WaitsFor));
+            var ended = file.Runs.Runs.Where(run => !own.Contains(run.Id) &&
+                run.Result is RunRecord.Result.Waiting or RunRecord.Result.Started)
+                .Select(run => (file.Runs.Root(run.Reminder), run.Due)).ToHashSet();
+            file.Runs = file.Runs.CutOff(own).Prune(list, Now);
+            cut = list.Where(r => r.Status == ReminderStatus.Scheduled &&
+                ended.Contains((file.Runs.Root(r.Id), RunRecord.Second(r.DueAt))) &&
+                file.Runs.Interruption(r) is not null).ToArray();
+        }, resync: false, origin: ReminderNotices.Origin.Clock);
+        if (!saved) return false;
         recoveredRunRecord = true;
+        foreach (var r in cut)
+            Notice(r, NoticeWhat.RunFailed, NoticeWho.Rule, runRecord.Interruption(r)!.Value.Raw(), begin: true);
+        return true;
     }
 
     private bool CheckFile(bool mutation = false)
@@ -313,7 +333,8 @@ internal sealed partial class Store : IDisposable
             if (started && shownFailure != failure)
             {
                 shownFailure = failure;
-                Panels.ShowNote("Reminders File Problem", failure + ".", "reminders.json");
+                Panels.ShowNote("Reminders File Problem", failure + ".",
+                    File.RunRecordPath is { } path && failure.Contains(path, StringComparison.Ordinal) ? Path.GetFileName(path) : "reminders.json");
             }
             return false;
         }
@@ -329,30 +350,22 @@ internal sealed partial class Store : IDisposable
 
     private void ClearBusy() => (busyMisses, busyMutation) = (0, false);
 
-    internal bool Change(string? undo, Action<List<Reminder>> body, bool resync = true)
-    {
-        Dictionary<string, string>? successors = undo is null ? null : [];
-        return Commit(undo, (list, file) =>
+    internal bool Change(string? undo, Action<List<Reminder>> body, bool resync = true) =>
+        Commit(undo, (list, file) =>
         {
             body(list);
-            FollowSeries(file, list, Now, r => launching.Contains(r.Id), successors);
-        }, resync, successors);
-    }
+            FollowSeries(file, list, Now, r => launching.Contains(r.Id));
+        }, resync);
 
-    private bool Commit(string? undo, Action<List<Reminder>> body, bool resync, Dictionary<string, string>? successors = null,
-        ReminderNotices.Origin origin = ReminderNotices.Origin.App) =>
-        Commit(undo, (list, _) => body(list), resync, successors, origin);
-
-    private void FollowSeries(ReminderFile file, List<Reminder> list, DateTimeOffset at, Func<Reminder, bool> exclude,
-        Dictionary<string, string>? successors = null)
+    private void FollowSeries(ReminderFile file, List<Reminder> list, DateTimeOffset at, Func<Reminder, bool> exclude)
     {
-        successors ??= [];
-        global::AgentReminders.Reminder.FollowSeries(list, at, Calendar, exclude, successors);
-        foreach (var (child, parent) in successors) file.Runs = file.Runs.Follow(child, parent);
+        var parents = new Dictionary<string, string>();
+        global::AgentReminders.Reminder.FollowSeries(list, at, Calendar, exclude, parents, file.Runs);
+        foreach (var (child, parent) in parents) file.Runs = file.Runs.Follow(child, parent);
     }
 
-    private bool Commit(string? undo, Action<List<Reminder>, ReminderFile> body, bool resync, Dictionary<string, string>? successors = null,
-        ReminderNotices.Origin origin = ReminderNotices.Origin.App, Action<ReminderFile, bool>? finish = null)
+    private bool Commit(string? undo, Action<List<Reminder>, ReminderFile> body, bool resync,
+        ReminderNotices.Origin origin = ReminderNotices.Origin.App)
     {
         if (ChangesOff) return false;
         Now = clock.Now;
@@ -362,41 +375,42 @@ internal sealed partial class Store : IDisposable
         {
             before = file.Reminders;
             var list = before.ToList();
-            // A move can clear a completed fire's marker, including the first move after a restart.
-            foreach (var r in before)
-                if (r.Status == ReminderStatus.Scheduled && r.LastRunFor == r.FireAt) ran.Add(RunFire(r));
             body(list, file);
-            // The user's edit is undoable. Remembering a completed run is part of saving it.
             if (undo is not null) records = global::AgentReminders.Reminder.Changes(before, list);
-            MarkKnownRuns(list);
             file.Reminders = list.ToValueList();
-            return file.Reminders;
-        }, finish: finish);
+            return file;
+        });
         if (!CheckFile(mutation: true) || saved is null)
         {
             if (resync) Sync(handle: false);
             return false;
         }
-        Reminders = saved;
+        Reminders = saved.Reminders;
+        runRecord = saved.Runs;
+        var after = saved.Reminders;
         var at = Now;
-        if (before != saved)
+        if (before != after)
         {
             RecordHistory(history =>
             {
                 var both = origin == ReminderNotices.Origin.Undo
-                    ? before.Select(r => r.Id).Intersect(saved.Select(r => r.Id), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal)
+                    ? before.Select(r => r.Id).Intersect(after.Select(r => r.Id), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal)
                     : null;
-                foreach (var change in ReminderNotices.Steps(before, saved, origin, at))
+                foreach (var change in ReminderNotices.Steps(before, after, origin, at))
                     if (both is null || both.Contains(change.Entry.Refs["reminder"])) ReminderNotices.Record(history, change);
             });
         }
         if (records is { Count: > 0 } && undo is not null)
-            RegisterUndo(records, undo, successors, undo == "Delete" ? RemoveHistory(records.Keys) : null);
+        {
+            var parents = records.Keys.Where(id => saved.Runs.Series.ContainsKey(id))
+                .ToDictionary(id => id, id => saved.Runs.Root(id), StringComparer.Ordinal);
+            RegisterUndo(records, undo, parents, undo == "Delete" ? RemoveHistory(records.Keys) : null);
+        }
         if (resync) Sync();
         return true;
     }
 
-    private void RegisterUndo(Dictionary<string, Reminder?> records, string name, Dictionary<string, string>? successors,
+    private void RegisterUndo(Dictionary<string, Reminder?> records, string name, Dictionary<string, string> parents,
         Task<IReadOnlyList<NoticeEntry>>? deletedHistory = null)
     {
         var expected = records.Keys.ToDictionary(id => id, id => OnDisk(Reminder(id)), StringComparer.Ordinal);
@@ -404,11 +418,10 @@ internal sealed partial class Store : IDisposable
         UndoManager.Register(name, () =>
         {
             Dictionary<string, Reminder?>? opposite = null;
-            var ranAlready = new List<string>();
             var refusal = "a reminder changed elsewhere";
-            if (!Commit(null, list =>
+            if (!Commit(null, (list, file) =>
             {
-                if (expected.Any(entry => !Unchanged(list.FirstOrDefault(r => r.Id == entry.Key), entry.Value, records[entry.Key]))) return;
+                if (expected.Any(entry => !Unchanged(list.FirstOrDefault(r => r.Id == entry.Key), entry.Value, records[entry.Key], file.Runs))) return;
                 if (records.Values.Any(r => r?.Repeating is not null) &&
                     records.Any(entry => entry.Value is null && launching.Contains(entry.Key)))
                 {
@@ -416,31 +429,18 @@ internal sealed partial class Store : IDisposable
                     UndoManager.Retry();
                     return;
                 }
-                var restoring = successors is { Count: > 0 } ? new(records, StringComparer.Ordinal) : records;
-                if (successors is not null)
-                    foreach (var (childID, parentID) in successors)
-                    {
-                        if (!records.TryGetValue(childID, out var back)) continue;
-                        if (back is null && restoring.GetValueOrDefault(parentID) is { } parent &&
-                            list.Find(r => r.Id == childID) is { } child)
-                            restoring[parentID] = parent.KeepingRunTimes(child).RememberRun(child, now: null);
-                        else if (back is not null && list.Find(r => r.Id == parentID) is { } before)
-                            restoring[childID] = back.KeepingRunTimes(before).RecallRun();
-                    }
-                opposite = global::AgentReminders.Reminder.Swap(list, restoring, keepRunState: false);
+                opposite = global::AgentReminders.Reminder.Swap(list, records, keepRunState: false);
+                // Another copy can prune a link while the child is absent.
+                foreach (var (child, root) in parents)
+                    if (opposite.TryGetValue(child, out var old) && old is null && records[child] is not null)
+                        file.Runs = file.Runs.Follow(child, root);
+
                 for (var i = 0; i < list.Count; i++)
                 {
                     if (!opposite.TryGetValue(list[i].Id, out var current)) continue;
-                    if (current is not null)
-                    {
-                        list[i] = list[i].KeepingRunTimes(current);
-                        if (current.DueAt != list[i].DueAt)
-                            list[i] = list[i].RememberRun(current, Now,
-                                current.DueAt > Now && HasRunAtPlannedTime(current)).RecallRun();
-                    }
                     if (current is not null && current != expected[current.Id] && SameFire(list[i], current))
                     {
-                        list[i] = list[i] with { HandledAt = current.HandledAt, LastRunFor = current.LastRunFor };
+                        list[i] = list[i] with { HandledAt = current.HandledAt };
                         if (list[i].Status == current.Status)
                             list[i] = list[i] with
                             {
@@ -448,7 +448,7 @@ internal sealed partial class Store : IDisposable
                                 AgentBy = current.AgentBy, AgentNote = current.AgentNote,
                             };
                     }
-                    list[i] = BroughtBack(list[i], current, ranAlready);
+                    list[i] = BroughtBack(list[i], current, file.Runs);
                 }
             }, resync: false, origin: ReminderNotices.Origin.Undo))
             {
@@ -456,7 +456,6 @@ internal sealed partial class Store : IDisposable
                 Sync(handle: false);
                 return;
             }
-            ranAlready.ForEach(id => DropTurns(id));
             if (opposite is { Count: > 0 })
             {
                 Task<IReadOnlyList<NoticeEntry>>? removed = null;
@@ -465,7 +464,7 @@ internal sealed partial class Store : IDisposable
                     if (deletedHistory is not null) RestoreHistory(deletedHistory, Now);
                     else removed = RemoveHistory(opposite.Keys.Where(id => Reminder(id) is null));
                 }
-                RegisterUndo(opposite, name, successors, removed);
+                RegisterUndo(opposite, name, parents, removed);
             }
             else
             {
@@ -479,15 +478,15 @@ internal sealed partial class Store : IDisposable
     }
 
     /// <summary>As the change left it. What the app or an agent noted since stays, when going back keeps its time and state.</summary>
-    private bool Unchanged(Reminder? current, Reminder? expected, Reminder? back)
+    private static bool Unchanged(Reminder? current, Reminder? expected, Reminder? back, RunRecord record)
     {
         if (current == expected) return true;
         if (current is null || expected is null) return false;
-        expected = expected with { RanTimes = current.RanTimes };
-        if (SameFire(current, expected) && current.LastRunFor is { } fire && ran.Contains((current.Id, current.DueAt, fire)))
-            expected = fire == current.FireAt ? MarkRun(expected) : expected with { LastRunFor = fire };
-        return current == expected ||
-            back is not null && back.Status == current.Status && SameFire(back, current) && current == expected with
+        // The run of this fire, and an Undo that then waits for a click, mark it handled.
+        if (record.Runs.Any(run => run.Reminder == current.Id && run.Due == RunRecord.Second(current.DueAt) &&
+            run.Fire == RunRecord.Second(current.FireAt) && run.Result is RunRecord.Result.Ran or RunRecord.Result.Failed))
+            expected = expected with { HandledAt = current.HandledAt };
+        return current == expected || back is not null && back.Status == current.Status && current == expected with
         {
             HandledAt = current.HandledAt, SeenAt = current.SeenAt, AgentDoneAt = current.AgentDoneAt,
             AgentBy = current.AgentBy, AgentNote = current.AgentNote,
@@ -495,34 +494,20 @@ internal sealed partial class Store : IDisposable
     }
 
     /// <summary>Undo and Redo start nothing: a planned time that came due meanwhile, or had a run before, comes back for a click.</summary>
-    private Reminder BroughtBack(Reminder r, Reminder? current, List<string> ranAlready)
+    private Reminder BroughtBack(Reminder r, Reminder? current, RunRecord record)
     {
+        if (r.Status != ReminderStatus.Scheduled) return r;
         var active = running.GetValueOrDefault(r.Id);
         var sameFireRunning = active is not null && SameFire(active, r);
-        if (closedRuns.Contains((r.Id, r.DueAt))) r = RememberClosedRun(r);
+        if (sameFireRunning && active!.CanRunFromHistory == false && SameAction(active, r) ||
+            !sameFireRunning && automaticQueue.Any(turn => record.IsWaiting(turn.Entry, r)) ||
+            current?.Status == ReminderStatus.Scheduled && current.Auto == r.Auto && SameFire(current, r) && SameAction(current, r))
+            return r;
         var at = File.Path is null ? Now : Now.WholeSecond();
-        if (active?.CanRunFromHistory == true) return DeferClosedRoll(r, at);
-        bool Ran() => r.LastRunFor == r.FireAt || ran.Contains(RunFire(r));
-        // An in-flight run may still fail to start. Its result will decide what counts.
-        if (r.Status != ReminderStatus.Scheduled) return ran.Contains(RunFire(r)) ? MarkRun(r) : r;
-        if (sameFireRunning && SameAction(active!, r)) return r;
-        if (Ran()) r = MarkRun(r); // the count matters if it rolls below
-        // A running automatic action still occupies its queue entry until its result.
-        var waiting = !sameFireRunning && WaitingForTurn(r);
-        if (current?.Status == ReminderStatus.Scheduled && current.Auto == r.Auto && SameFire(current, r) && SameAction(current, r) ||
-            waiting && !Ran()) return r;
         if (r.NeedsRoll(at, Calendar))
         {
-            // The run result counts against this slot before the restored action rolls.
-            if (sameFireRunning) return r with { HandledAt = at };
-            if (!(r.LastRunFor >= r.DueAt) && active?.DueAt != r.DueAt && HasStartedClaim(r))
-                r = r with { LastRunFor = r.DueAt };
-            r = r.Roll(at, Calendar);
-        }
-        if (Ran())
-        {
-            ranAlready.Add(r.Id);
-            return MarkRun(r);
+            if (sameFireRunning || active?.CanRunFromHistory == true) return r with { HandledAt = at };
+            return RollRestored(r, at, record);
         }
         if (!r.NeedsHandling(at)) return r;
         var handling = r.HandlingAt(at.Since(r.FireAt), allowed: true);
@@ -543,7 +528,7 @@ internal sealed partial class Store : IDisposable
         if (UndoManager.Redo()) ShowBusyAction();
     }
 
-    private void Sync(bool handle = true)
+    private void Sync(bool handle = true, bool retireTurns = false)
     {
         if (syncing || disposed) return;
         syncing = true;
@@ -555,15 +540,23 @@ internal sealed partial class Store : IDisposable
                 File.Repaired = false;
                 Panels.ShowNote("Reminders File Was Unreadable", File.RepairMessage ?? "Agent Reminders started with an empty list.", "reminders.json");
             }
+            if (started && File.LostRuns is { } lost)
+            {
+                File.LostRuns = null;
+                Panels.ShowNote("List of Runs Was Lost", lost);
+            }
             if (started && ChangesOff) CheckFile();
             // A problem with the file keeps its place; the news waits behind it.
             if (started && !IsPaused && heldNews is { } news && Panels.ShowNote("Earlier run finished", news) != Guid.Empty) heldNews = null;
             if (started && handle && AppMode == Mode.App)
             {
-                RecoverInterrupted();
                 handle = ReadPreferences();
-                HandleDue(readable: handle);
+                if (handle || automaticQueue.Count == 0) unreadableSettingsTicks = 0;
+                else if (retireTurns) unreadableSettingsTicks = Math.Min(3, unreadableSettingsTicks + 1);
+                HandleDue(readable: handle, retireTurns);
             }
+            else if (retireTurns) unreadableSettingsTicks = 0;
+            if (started && AppMode == Mode.App) ShowInterrupted();
             var ids = Due.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var (id, failure) in failures.ToArray())
             {
@@ -605,6 +598,10 @@ internal sealed partial class Store : IDisposable
                 parts.Add(parts.Count == 0 ? "Set to run automatically — automatic runs are off (Settings)" : "automatic runs are off (Settings)");
             else if (WaitsForClick(r)) parts.Add("Not run automatically: VS Code only fills in the prompt, so it waits for your click");
         }
+        if (r.Status == ReminderStatus.Scheduled &&
+            r.HandlingAt(r.Lateness ?? Now.Since(r.FireAt), AllowsAutomaticRuns) == global::AgentReminders.Reminder.Handling.Run &&
+            runRecord.BlockedByDoubt(r))
+            parts.Add("Not run automatically: it may have run already");
         if (r.Status == ReminderStatus.Scheduled && skippedAutomatic.Contains(r.Id))
             parts.Add("Not run automatically: too many were missed at once");
         return parts.Count == 0 ? null : string.Join(" · ", parts);
@@ -613,17 +610,14 @@ internal sealed partial class Store : IDisposable
     public void Dispose()
     {
         disposed = true;
-        FlushAbandonedTurns();
-        if (commandRuns.Count != 0)
-            File.TryChangeRunRecord(record =>
+        if (commandRuns.Count != 0 && !ChangesOff)
+            File.Mutate(file =>
             {
                 foreach (var id in commandRuns)
-                    if (activeRunRecords.GetValueOrDefault(id) is { } entry &&
-                        record.Runs.Any(run => run.Id == entry && run.Result == RunRecord.Result.Started))
-                        record = record.End(entry, RunRecord.Result.Unknown);
-                return record;
+                    if (activeRunRecords.TryGetValue(id, out var entry) &&
+                        file.Runs.Runs.Any(run => run.Id == entry && run.Result == RunRecord.Result.Started))
+                        file.Runs = file.Runs.End(entry, RunRecord.Result.Unknown);
             });
-        if (started && AppMode == Mode.App) RemoveOrphanClaims();
         watch?.Dispose();
         timers.Tick(TimeSpan.FromSeconds(30), null);
         timers.Next(null, null);

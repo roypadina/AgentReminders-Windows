@@ -193,7 +193,7 @@ public sealed class NotificationHistoryTests
         var run = store.Run(r.Id, shown: current, fromHistory: true);
         Assert.NotNull(run);
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.True(file.HasRunClaim(current));
+        Assert.True(file.Load().Runs.IsSpent(current));
         Assert.Null(store.Run(r.Id, shown: current, fromHistory: true));
         Assert.Equal(state, file.Load().Reminders.Single().Status);
         gate.SetResult((null, ""));
@@ -203,8 +203,9 @@ public sealed class NotificationHistoryTests
         Assert.Equal("launch", saved.ClosedBy);
         Assert.Null(saved.Repeating);
         Assert.Null(saved.AutomaticRunAt);
-        Assert.Equal(current.FireAt, saved.LastRunFor);
-        Assert.Contains(current.DueAt, saved.RanTimes);
+        var settled = Assert.Single(store.File.Load().Runs.Runs);
+        Assert.Equal(current.FireAt, settled.Fire);
+        Assert.Equal(current.DueAt, settled.Due);
         Assert.Null(store.Run(r.Id, shown: current, fromHistory: true));
         await store.CountHistory(7, clock.Now);
         Assert.Single(Assert.Single((await store.History.Load()).Entries).Steps, s => s.What == NoticeWhat.RunStarted);

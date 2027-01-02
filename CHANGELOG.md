@@ -17,7 +17,7 @@ All notable changes to Agent Reminders for Windows are recorded here. The format
 ### Fixed
 
 - Repeating reminders count each scheduled time that already ran, including runs interrupted when the app closed.
-- A reminder that already ran waits for your click when you reopen it, snooze it to a time that already ran, or move it to another time and back. This also works after a restart and when a command ran at its scheduled time and failed. Undo leaves overdue reminders waiting for a click when it restores automatic runs.
+- An automatic reminder never starts a second time by itself for the same planned time: not after an edit, a snooze, a reopen, Undo, a quit or a restart. When it waits for your click, its pop-up always shows, also when due pop-ups are turned off. This also covers runs by hand before their planned time, runs from Notification History, and reminders moved or closed while they run.
 
 ## [0.7.0] - 2027-01-01
 

@@ -37,7 +37,7 @@ internal static class Files
     internal static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     /// <summary>Whole files only: a temporary file beside it, then a replace that works while others read. Throws when it cannot.</summary>
-    internal static void Write(string path, ReadOnlySpan<byte> data, TimeSpan? patience = null)
+    internal static void Write(string path, ReadOnlySpan<byte> data, TimeSpan? patience = null, Action? verify = null, bool create = false)
     {
         AppHome.Guard(path);
         var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -50,7 +50,9 @@ internal static class Files
                 stream.Write(data);
                 stream.Flush(flushToDisk: true);
             }
-            Replace(temp, path, patience);
+            verify?.Invoke();
+            if (create) File.Move(temp, path);
+            else Replace(temp, path, patience);
         }
         catch
         {
@@ -80,12 +82,14 @@ internal static class Files
     /// A file that cannot be read goes to `&lt;name&gt;.broken.json` beside it. The first one there is the one worth keeping, so later ones get the time in their name.
     /// Returns the new name.
     /// </summary>
-    internal static string SetAside(string path, string name, TimeSpan? patience = null)
+    internal static string SetAside(string path, string name, TimeSpan? patience = null, bool numbered = false)
     {
         var start = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, name + ".broken");
         var to = start + ".json";
+        var number = 1;
         while (Path.Exists(to))
         {
+            if (numbered) { to = FormattableString.Invariant($"{start}-{++number}.json"); continue; }
             to = $"{start}-{DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture)}.json";
             if (Path.Exists(to)) Thread.Sleep(1);
         }

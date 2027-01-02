@@ -15,34 +15,19 @@ public sealed class HistoryRunOrderTests
     public Task ACommandDismissedWhileRunningStillCountsAgainstTheRepeat(bool history) => Exercise(2, new Random(2), history);
 
     [Fact]
-    public Task AStartedClaimSurvivesACrashAndCountsAgainstTheRepeat() => Exercise(3, new Random(3));
+    public Task AStartedEntrySurvivesACrashAndCountsAgainstTheRepeat() => Exercise(3, new Random(3));
 
     [Fact]
-    public Task AnUnstartedClaimDoesNotSpendARepeat() => Exercise(3, new Random(3), started: false);
+    public Task AWaitingEntryDoesNotSpendARepeat() => Exercise(3, new Random(3), started: false);
 
     [Fact]
     public Task UndoDeleteBringsBackTheCompletedRunWithItsReminder() => Exercise(4, new Random(4));
 
     [Fact]
-    public Task UndoDeleteRestoresANewerSnoozeWithoutRearmingTheRun() => Exercise(4, new Random(4), restoreSnoozed: true);
+    public Task UndoDeleteRestoresTheNewerSnoozesOwnFire() => Exercise(4, new Random(4), restoreSnoozed: true);
 
     [Fact]
     public Task ReopenDoesNotSwallowTheNextTimeWhileTheOldRunFinishes() => Exercise(5, new Random(5));
-
-    [Fact]
-    public void OldStartMarkerStaysWhileTheClosedHistoryClaimNeedsIt()
-    {
-        using var folder = new TestFolder();
-        var clock = new Clock();
-        var file = new ReminderStore(folder["reminders.json"]);
-        var r = new Reminder("abcd1234", "Example", clock.Now, clock.Now, "user");
-        var token = Guid.NewGuid().ToString("D");
-        var marker = folder.Write("", "runs", token + ".started");
-        folder.Write(token + "\nclosed-history", "runs", Path.GetFileName(file.ClaimPath(r)!));
-        File.SetLastWriteTimeUtc(marker, clock.Now.Plus(-9 * 86_400).UtcDateTime);
-        TerminalLauncher.RemoveOldRuns(folder["runs"], clock.Now);
-        Assert.True(File.Exists(marker));
-    }
 
     internal static async Task Exercise(int order, Random random, bool history = true, bool started = true, bool restoreSnoozed = false)
     {
@@ -62,7 +47,7 @@ public sealed class HistoryRunOrderTests
         file.Mutate(data => data.Reminders = [first]);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource<(int Status, bool TimedOut)>();
-        var launches = new List<DateTimeOffset>();
+        var launches = new List<(DateTimeOffset Due, DateTimeOffset Fire)>();
         var commands = 0;
         var shown = new HashSet<DateTimeOffset>();
         var fake = new ModelFakes
@@ -71,7 +56,7 @@ public sealed class HistoryRunOrderTests
             {
                 var id = Path.GetFileName(log).Split('-')[0];
                 var current = new ReminderStore(file.Path).Load().Reminders.Single(r => r.Id == id);
-                launches.Add(current.DueAt);
+                launches.Add((current.DueAt, current.FireAt));
                 if (++commands > 1) return (0, false);
                 entered.TrySetResult();
                 return await finish.Task;
@@ -105,10 +90,15 @@ public sealed class HistoryRunOrderTests
                 break;
             case 3:
                 Cli("reopen", first.Id);
-                var marker = Assert.Single(Directory.GetFiles(folder["runs"], "*.started"));
                 if (!started)
                 {
-                    Files.Delete(marker);
+                    // Recreate the crash before an automatic handoff: only a waiting entry reached disk.
+                    file.Mutate(data =>
+                    {
+                        var pending = Assert.Single(data.Runs.Runs);
+                        data.Runs = data.Runs.End(pending.Id, null).Begin(first, RunRecord.Actor.App,
+                            RunRecord.Result.Waiting, due, out _);
+                    });
                     launches.Clear();
                 }
                 store.Dispose();
@@ -174,10 +164,11 @@ public sealed class HistoryRunOrderTests
         void Check()
         {
             Assert.Equal(launches.Count, launches.Distinct().Count());
-            Assert.InRange(launches.Count, 1, order == 1 ? 1 : 2);
+            Assert.InRange(launches.Count, 1, order == 1 ? 1 : restoreSnoozed ? 3 : 2);
+            if (restoreSnoozed) Assert.Contains((due, due.Plus(120)), launches);
             if (order == 3 && !started) Assert.Equal(2, launches.Count);
             if (first.Repeating is not null)
-                Assert.True(launches.Contains(due.Plus(interval)) || shown.Contains(due.Plus(interval)),
+                Assert.True(launches.Any(fire => fire.Due == due.Plus(interval)) || shown.Contains(due.Plus(interval)),
                     $"Occurrence at {due.Plus(interval):O} was neither shown nor run");
         }
 

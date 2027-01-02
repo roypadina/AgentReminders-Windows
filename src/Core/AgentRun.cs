@@ -80,6 +80,7 @@ internal static class AgentRun
             catch (Exception e) when (e is LaunchError or Win32Exception or IOException or UnauthorizedAccessException or ArgumentException)
             {
                 var message = $"Agent Reminders: the agent did not start: {e.Message}";
+                var started = agent is not null;
                 if (agent is not null)
                 {
                     // An unconfirmed run must not keep an agent running after the launcher reports failure.
@@ -90,7 +91,7 @@ internal static class AgentRun
                     agent = null;
                 }
                 WriteError(runsDir, id, message);
-                end.Write(NotStarted);
+                end.Write(started ? WindowClosed : NotStarted);
                 Console.Error.WriteLine(message);
             }
         }

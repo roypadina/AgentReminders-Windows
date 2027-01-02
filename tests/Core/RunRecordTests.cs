@@ -96,7 +96,7 @@ public sealed class RunRecordTests
         Assert.Equal(parent.Id, record.Series[grandchild.Id]);
         var run = Assert.Single(record.Runs);
         Assert.Equal(grandchild.Id, run.Reminder);
-        Assert.Equal(parent.Id, run.Series);
+        Assert.Equal(parent.Id, record.Root(run.Reminder));
         Assert.False(record.Blocks(parent));
         Assert.True(record.Blocks(Row(due: 120.6)));
         Assert.True(record.IsSpent(Row(child.Id, due: 120)));
@@ -125,18 +125,18 @@ public sealed class RunRecordTests
     }
 
     [Fact]
-    public void CodingMatchesVersionZeroAndRefusesDamagedEntries()
+    public void CodingMatchesVersionOneAndRefusesDamagedEntries()
     {
         var record = new RunRecord().Begin(Row(due: 0.7), App, Started, At(1.2).ToOffset(TimeSpan.FromHours(3)), out _);
         var text = Json.Write(record.ToJson(), JsonStyle.Pretties);
         Assert.Equal(record, Decode(text));
-        Assert.Contains("\"version\" : 0", text);
+        Assert.Contains("\"version\" : 1", text);
         Assert.Contains("2027-01-15T08:00:00Z", text);
         Assert.Contains("2027-01-15T08:00:01Z", text);
         Assert.Equal(Unknown, Decode(text.Replace("\"started\"", "\"unfamiliar\"", StringComparison.Ordinal)).Interruption(Row()));
         foreach (var (before, after) in new[]
         {
-            ("\"started\"", "4"), ("\"app\"", "\"daemon\""), ("\"due\"", "\"other\""), ("\"version\" : 0", "\"version\" : 1"),
+            ("\"started\"", "4"), ("\"app\"", "\"daemon\""), ("\"due\"", "\"other\""), ("\"version\" : 1", "\"version\" : -1"),
         })
             Assert.Throws<DecodeException>(() => Decode(text.Replace(before, after, StringComparison.Ordinal)));
         var json = record.ToJson();
@@ -148,8 +148,8 @@ public sealed class RunRecordTests
     public void DoubtWithoutTimesBlocksTheSeriesUntilALaterClick()
     {
         var record = Decode("""
-            {"version":0,"series":{"bbbb0002":"aaaa0001"},"runs":[
-              {"id":"00000000-0000-0000-0000-000000000001","reminder":"aaaa0001","series":"aaaa0001",
+            {"version":1,"series":{"bbbb0002":"aaaa0001"},"runs":[
+              {"id":"00000000-0000-0000-0000-000000000001","reminder":"aaaa0001",
                "by":"app","at":"2027-01-15T08:00:00Z","result":"doubt"}]}
             """);
         var later = Row("bbbb0002", due: 60, fire: 120);
@@ -158,9 +158,11 @@ public sealed class RunRecordTests
         record = record.Begin(Row(), App, Ran, At(1), out _);
         Assert.True(record.Blocks(later));
         var clicked = record.Begin(Row(), User, Started, At(-1), out var click);
-        Assert.False(clicked.Blocks(later));
+        Assert.True(clicked.Blocks(later));
+        Assert.True(clicked.End(click, Doubt).Blocks(later));
+        Assert.False(clicked.End(click, Ran).Blocks(later));
         Assert.True(clicked.Blocks(later, except: click));
-        Assert.DoesNotContain(clicked.End(click, Ran).Runs, run => run.Due is null);
+        Assert.DoesNotContain(clicked.End(click, Ran).Prune([], At(32 * 86_400)).Runs, run => run.Due is null);
         record = clicked.End(click, null).Prune([], At(32 * 86_400));
         Assert.True(record.Blocks(Row(due: 60)));
         Assert.Null(Assert.Single(record.Runs).Fire);
@@ -171,7 +173,6 @@ public sealed class RunRecordTests
     {
         using var folder = new TestFolder();
         var path = folder.Write("{ \n  \"reminders\" : [] \n }\n", "made-up.store");
-        var original = File.ReadAllBytes(path);
         var file = new ReminderStore(path, lockWait: TimeSpan.Zero);
         Assert.Equal(folder["made-up-runs.json"], file.RunRecordPath);
         foreach (var store in new[] { file, new ReminderStore(null) })
@@ -186,32 +187,44 @@ public sealed class RunRecordTests
             store.Mutate(data => data.Runs = data.Runs.Begin(Row(), User, Started, Noon, out _));
             Assert.True(store.Load().Runs.Blocks(Row()));
         }
-        Assert.Equal(original, File.ReadAllBytes(path));
+        var marked = File.ReadAllBytes(path);
+        Assert.Equal(1, file.Load().RunRecordVersion);
+        file.Mutate(data => data.Runs = data.Runs.Begin(Row(due: 60), User, Ran, Noon, out _));
+        Assert.Equal(marked, File.ReadAllBytes(path));
         Assert.DoesNotContain("\"runs\"", System.Text.Encoding.UTF8.GetString(ReminderStore.Encode(file.Load())));
         if (!OperatingSystem.IsWindows())
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file.RunRecordPath!));
     }
 
-    [Fact]
-    public void TheRecordIsWrittenBeforeTryingToReplaceReminderBytes()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("{\"version\":1,\"runs\":[],\"series\":{}}")]
+    [InlineData("{")]
+    public void TheRecordIsWrittenFirstAndRolledBackIfTheListCannotBeSaved(string? previous)
     {
         using var folder = new TestFolder();
-        var path = folder.Write("""{"reminders":[]}""", "made-up.store");
+        var path = folder.Write(previous is null ? """{"reminders":[]}""" : """{"reminders":[],"runRecord":1}""", "made-up.store");
         var backup = folder["original.store"];
         var original = File.ReadAllBytes(path);
         var file = new ReminderStore(path, lockWait: TimeSpan.Zero);
+        if (previous is not null) File.WriteAllText(file.RunRecordPath!, previous);
+        file.BeforeReplacingReminders = () =>
+        {
+            Assert.True(RunRecord.FromJson(Json.Parse(File.ReadAllBytes(file.RunRecordPath!))).Blocks(Row()));
+            File.Move(path, backup);
+            folder.Write("Example", "made-up.store", "keeps-the-directory");
+        };
         try
         {
             file.Mutate(data =>
             {
-                File.Move(path, backup);
-                folder.Write("Example", "made-up.store", "keeps-the-directory");
                 data.Reminders = [Row()];
                 data.Runs = data.Runs.Begin(Row(), User, Started, Noon, out _);
             });
             Assert.NotNull(file.Busy);
             Assert.Equal(original, File.ReadAllBytes(backup));
-            Assert.True(RunRecord.FromJson(Json.Parse(File.ReadAllBytes(file.RunRecordPath!))).Blocks(Row()));
+            Assert.Equal(previous, File.Exists(file.RunRecordPath) ? File.ReadAllText(file.RunRecordPath!) : null);
+            Assert.Empty(Directory.GetFiles(folder.Path, "*.broken*.json"));
         }
         finally
         {
@@ -221,53 +234,71 @@ public sealed class RunRecordTests
     }
 
     [Fact]
-    public void ARecordThatCannotBeWrittenDoesNotSetAStoreProblem()
+    public void AFailedPutBackIsBusyAndRetriedOnTheNextRead()
+    {
+        using var folder = new TestFolder();
+        var path = folder["reminders.json"];
+        var file = new ReminderStore(path, lockWait: TimeSpan.Zero);
+        var row = Row();
+        file.Mutate(data => data.Reminders = [row]);
+        var previous = File.ReadAllBytes(file.RunRecordPath!);
+        file.BeforeReplacingReminders = () =>
+        {
+            file.BeforeWritingRunRecord = () => throw new IOException("Example disk full");
+            throw new IOException("Example reminders write failed");
+        };
+        file.Mutate(data =>
+        {
+            data.Reminders = [row with { Title = "Changed" }];
+            data.Runs = data.Runs.Begin(row, User, Started, Noon, out _);
+        });
+        Assert.Null(file.Failure);
+        Assert.Contains("could not restore", file.Busy);
+        Assert.NotEqual(previous, File.ReadAllBytes(file.RunRecordPath!));
+        file.BeforeWritingRunRecord = null;
+        file.BeforeReplacingReminders = null;
+        var saved = file.Load();
+        Assert.Null(file.Busy);
+        Assert.Equal(row, Assert.Single(saved.Reminders));
+        Assert.Empty(saved.Runs.Runs);
+        Assert.Equal(previous, File.ReadAllBytes(file.RunRecordPath!));
+    }
+
+    [Fact]
+    public void ARecordCreatedDuringTheChangeIsLeftAlone()
+    {
+        using var folder = new TestFolder();
+        var file = new ReminderStore(folder["made-up.store"], lockWait: TimeSpan.Zero);
+        const string foreign = """{"reminders":[]}""";
+        file.Mutate(data =>
+        {
+            File.WriteAllText(file.RunRecordPath!, foreign);
+            data.Reminders = [Row()];
+        });
+        Assert.NotNull(file.Busy);
+        Assert.Null(file.Failure);
+        file.Load();
+        Assert.NotNull(file.Failure);
+        Assert.False(File.Exists(file.Path));
+        Assert.Equal(foreign, File.ReadAllText(file.RunRecordPath!));
+    }
+
+    [Fact]
+    public void ARecordLinkIsRefusedBeforeReadingIt()
     {
         if (OperatingSystem.IsWindows()) return;
         using var folder = new TestFolder();
         var file = new ReminderStore(folder["made-up.store"], lockWait: TimeSpan.Zero);
+        var target = folder.Write("""{"version":1,"runs":[],"series":{}}""", "target.json");
+        File.CreateSymbolicLink(file.RunRecordPath!, target);
         file.Mutate(data => data.Reminders = [Row()]);
-        var mode = File.GetUnixFileMode(folder.Path);
-        File.SetUnixFileMode(folder.Path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-        try
-        {
-            file.Mutate(data => data.Runs = data.Runs.Begin(Row(), User, Started, Noon, out _));
-            Assert.Null(file.Failure);
-            Assert.Null(file.Busy);
-            Assert.Null(file.Denied);
-            Assert.False(File.Exists(file.RunRecordPath));
-        }
-        finally { File.SetUnixFileMode(folder.Path, mode); }
-        Assert.Equal(Row(), Assert.Single(file.Load().Reminders));
-    }
-
-    [Theory]
-    [InlineData("{\"version\":0,\"runs\":[],\"series\":{},\"reminders\":[]}")]
-    [InlineData("{\"version\":1,\"runs\":[],\"series\":{}}")]
-    [InlineData("{")]
-    [InlineData("")]
-    public void AnUnreadableOrForeignRecordDoesNotStopReminderChanges(string contents)
-    {
-        using var folder = new TestFolder();
-        var file = new ReminderStore(folder["made-up.store"], lockWait: TimeSpan.Zero);
-        File.WriteAllText(file.RunRecordPath!, contents);
-        file.Mutate(data =>
-        {
-            Assert.Empty(data.Runs.Runs);
-            data.Reminders = [Row()];
-            data.Runs = data.Runs.Begin(Row(), User, Started, Noon, out _);
-        });
-        var loaded = file.Load();
-        Assert.Equal(Row(), Assert.Single(loaded.Reminders));
-        Assert.Empty(loaded.Runs.Runs);
-        Assert.Equal(contents, File.ReadAllText(file.RunRecordPath!));
-        Assert.Null(file.Failure);
-        Assert.Null(file.Busy);
-        Assert.Null(file.Denied);
+        Assert.Contains("not a regular file", file.Failure);
+        Assert.Equal(target, new FileInfo(file.RunRecordPath!).LinkTarget);
+        Assert.False(File.Exists(file.Path));
     }
 
     [Fact]
-    public void BusyRecordDoesNotHoldUpOrRefuseTheOldSave()
+    public void BusyRecordRefusesTheChangeAndCanBeRetried()
     {
         using var folder = new TestFolder();
         var file = new ReminderStore(folder["made-up.store"], lockWait: TimeSpan.Zero);
@@ -275,19 +306,102 @@ public sealed class RunRecordTests
         var original = File.ReadAllBytes(file.RunRecordPath!);
         using (File.Open(file.RunRecordPath!, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            file.Mutate(data =>
-            {
-                data.Reminders = [Row()];
-                data.Runs = data.Runs.Begin(Row(due: 60), App, Waiting, Noon, out _);
-            });
-            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(1));
+            file.Mutate(data => throw new InvalidOperationException("The callback must wait"));
+            Assert.Contains("made-up-runs.json", file.Busy);
             Assert.Null(file.Failure);
-            Assert.Null(file.Busy);
-            Assert.Null(file.Denied);
         }
+        file.Mutate(data => data.Reminders = [Row()]);
         Assert.Single(file.Load().Reminders);
         Assert.Equal(original, File.ReadAllBytes(file.RunRecordPath!));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public void WindowsClaimsMoveOverOnce(bool started, bool oldName, bool unreadable)
+    {
+        using var folder = new TestFolder();
+        var row = Row().Snoozed(At(60), Noon);
+        var raw = new ReminderFile([row]).ToJson();
+        if (!oldName) Json.Array(raw["reminders"])[0]!["lastRunFor"] = row.FireAt.Iso();
+        var path = folder.Write(Json.Bytes(raw, JsonStyle.Pretties), "reminders.json");
+        var token = Guid.NewGuid().ToString("D");
+        var name = $"auto-reminders.json-{row.Id}-{row.DueAt.UtcTicks}" + (oldName ? "" : $"-{row.FireAt.UtcTicks}") + ".claim";
+        var claim = folder.Write(token + (oldName ? "\nclosed-history" : ""), "runs", name);
+        if (started) folder.Write("", "runs", token + ".started");
+        var file = new ReminderStore(path, lockWait: TimeSpan.Zero);
+        using (unreadable ? Files.Lock(claim, TimeSpan.Zero) : null)
+            file.Mutate(data => data.Reminders = [row with { Title = "Changed" }]);
+
+        var loaded = file.Load();
+        Assert.Null(file.Failure);
+        Assert.Equal(1, loaded.RunRecordVersion);
+        Assert.Equal(row.FireAt, Assert.Single(loaded.Reminders).FireAt);
+        var migrated = Assert.Single(loaded.Runs.Runs, run => run.Result is Started or Waiting);
+        Assert.Equal(started || unreadable ? Started : Waiting, migrated.Result);
+        Assert.Equal(oldName ? row.DueAt : row.FireAt, migrated.Fire);
+        if (!oldName) Assert.Contains(loaded.Runs.Runs, run => run.Result == Ran && run.Fire == row.FireAt);
+        if (!unreadable) Assert.False(File.Exists(claim));
+
+        // A Windows sharing lock can leave a claim behind. A leftover has no effect once migration was saved.
+        File.WriteAllText(claim, token);
+        file.Mutate(data => data.Reminders = [row with { Title = "Changed again" }]);
+        Assert.Equal(loaded.Runs, file.Load().Runs);
+        Assert.True(File.Exists(claim));
+        File.SetLastWriteTimeUtc(claim, Noon.AddDays(-8).UtcDateTime);
+        file.RemoveOldClaims(Noon);
+        Assert.False(File.Exists(claim));
+    }
+
+    [Fact]
+    public void ClaimMigrationAndCleanupUseTheWholeStoreNameIgnoringCase()
+    {
+        using var folder = new TestFolder();
+        var row = Row();
+        var path = folder.Write(ReminderStore.Encode(new([row])), "reminders.json");
+        var token = Guid.NewGuid().ToString("D");
+        var otherToken = Guid.NewGuid().ToString("D");
+        var claim = folder.Write(token, "runs", $"auto-Reminders.json-{row.Id}-{row.DueAt.UtcTicks}.claim");
+        folder.Write("", "runs", token + ".started");
+        var other = folder.Write(otherToken + "\nclosed-history", "runs", $"auto-reminders.json-work-{row.Id}-{row.DueAt.UtcTicks}.claim");
+        var marker = folder.Write("", "runs", otherToken + ".started");
+        var file = new ReminderStore(path);
+        file.Mutate(data => data.Reminders = [row with { Title = "Migrated" }]);
+        Assert.Equal(Started, Assert.Single(file.Load().Runs.Runs).Result);
+        Assert.False(File.Exists(claim));
+
+        File.WriteAllText(claim, token);
+        var malformed = folder.Write(token, "runs", $"auto-reminders.json-{row.Id}-not-a-time.claim");
+        foreach (var old in new[] { claim, other, marker, malformed }) File.SetLastWriteTimeUtc(old, Noon.AddDays(-8).UtcDateTime);
+        file.RemoveOldClaims(Noon);
+        TerminalLauncher.RemoveOldRuns(folder["runs"], Noon);
+        Assert.False(File.Exists(claim));
+        Assert.True(File.Exists(other));
+        Assert.True(File.Exists(marker));
+        Assert.True(File.Exists(malformed));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheCliCanChangeRemindersWhenAnAlreadyMigratedRecordIsLost(bool damaged)
+    {
+        using var folder = new TestFolder();
+        var file = new ReminderStore(folder["reminders.json"]);
+        var row = Row();
+        file.Mutate(data => data.Reminders = [row]);
+        if (damaged) File.WriteAllText(file.RunRecordPath!, "{");
+        else File.Delete(file.RunRecordPath!);
+        var cli = new ReminderStore(file.Path, repair: false);
+        Assert.Equal(0, CLI.Run(["edit", row.Id, "--title", "CLI edit"], cli, folder.Env(), Noon).Status);
+        Assert.Equal(damaged, File.Exists(file.RunRecordPath));
+        if (damaged) Assert.Equal("{", File.ReadAllText(file.RunRecordPath!));
+        Assert.Equal("CLI edit", Assert.Single(file.Load().Reminders).Title);
+        file.Mutate(_ => { });
+        Assert.Contains("Each automatic reminder waits for your click once", file.LostRuns);
+        Assert.True(file.Load().Runs.BlockedByDoubt(row));
     }
 
     [Fact]

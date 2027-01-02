@@ -11,15 +11,17 @@ public sealed class ReminderTests
     [Theory]
     [InlineData(3600)]
     [InlineData(7200)]
-    public void RollingARepeatUsesALaterRunMarkerOnlyOnce(int runOffset)
+    public void RollingARepeatUsesALaterSlotOnlyOnce(int runOffset)
     {
-        var r = Sample(due: Due) with { LastRunFor = Due.Plus(runOffset), Repeating = new(Repeat.Every("1h"), Left: 1) };
-        var next = r.Roll(Due.Plus(3600), TimeZoneInfo.Utc);
-        Assert.Equal(0L, next.Repeating?.Left);
-        var following = next.Roll(Due.Plus(7200), TimeZoneInfo.Utc);
+        var r = Sample(due: Due) with { Repeating = new(Repeat.Every("1h"), Left: 1) };
+        var later = r with { DueAt = Due.Plus(runOffset) };
+        var record = new RunRecord().Begin(later, RunRecord.Actor.User, RunRecord.Result.Ran, Due, out _);
+        var next = r.Roll(Due.Plus(3600), TimeZoneInfo.Utc, record);
+        Assert.Equal(1L, next.Repeating?.Left);
+        var following = next.Roll(Due.Plus(7200), TimeZoneInfo.Utc, record);
         Assert.Equal(Due.Plus(7200), following.DueAt);
-        Assert.Equal(0L, following.Repeating?.Left);
-        Assert.Null(next.LastRunFor);
+        Assert.Equal(runOffset == 3600 ? 0L : 1L, following.Repeating?.Left);
+        Assert.Equal(0L, following.Roll(Due.Plus(10800), TimeZoneInfo.Utc, record).Repeating?.Left);
     }
 
     [Fact]
@@ -27,74 +29,63 @@ public sealed class ReminderTests
     {
         var ran = Due.Plus(3600);
         var afterSleep = ran.Plus(3600);
-        var r = Sample(due: Due) with { Repeating = new(Repeat.Every("1h"), Left: 0), RanTimes = [ran] };
-
-        var awake = r.Roll(ran, TimeZoneInfo.Utc).Roll(afterSleep, TimeZoneInfo.Utc);
-        var asleep = r.Roll(afterSleep, TimeZoneInfo.Utc);
+        var r = Sample(due: Due) with { Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var record = new RunRecord().Begin(r with { DueAt = ran }, RunRecord.Actor.User, RunRecord.Result.Ran, ran, out _);
+        var awake = r.Roll(ran, TimeZoneInfo.Utc, record).Roll(afterSleep, TimeZoneInfo.Utc, record);
+        var asleep = r.Roll(afterSleep, TimeZoneInfo.Utc, record);
         Assert.Null(awake.Repeating);
         Assert.Equal(awake, asleep);
-        Assert.Equal(ran, asleep.LastRunFor);
-        Assert.Equal(ran, asleep.HandledAt);
+        Assert.Equal(ran, asleep.DueAt);
+        Assert.True(record.Blocks(asleep));
     }
 
     [Fact]
-    public void RollingOnlyCountsRememberedTimesOnTheSchedule()
+    public void RollingOnlyCountsRunTimesOnTheSchedule()
     {
         var ran = Due.Plus(3600);
         var offSchedule = ran.Plus(1800);
         var afterSleep = ran.Plus(3600);
-        var r = Sample(due: Due) with { Repeating = new(Repeat.Every("1h"), Left: 1), RanTimes = [ran, offSchedule] };
-
-        var rolled = r.Roll(afterSleep, TimeZoneInfo.Utc);
+        var r = Sample(due: Due) with { Repeating = new(Repeat.Every("1h"), Left: 1) };
+        var record = new RunRecord().Begin(r with { DueAt = ran }, RunRecord.Actor.User, RunRecord.Result.Ran, ran, out _)
+            .Begin(r with { DueAt = offSchedule }, RunRecord.Actor.User, RunRecord.Result.Ran, offSchedule, out _);
+        var rolled = r.Roll(afterSleep, TimeZoneInfo.Utc, record);
         Assert.Equal(afterSleep, rolled.DueAt);
         Assert.Equal(0L, rolled.Repeating?.Left);
         Assert.Null(rolled.HandledAt);
     }
 
     [Fact]
-    public void EditingWithinTheSameSecondKeepsTheOriginalTimeAndMarks()
+    public void EditingWithinTheSameSecondKeepsTheOriginalTimeAndHandling()
     {
-        var row = Sample(due: Due.Plus(0.2)) with
-            { HandledAt = Due, LastRunFor = Due, SnoozedUntil = Due.Plus(60), RanTimes = [Due.Plus(-60)] };
+        var row = Sample(due: Due.Plus(0.2)) with { HandledAt = Due, SnoozedUntil = Due.Plus(60) };
         var edited = row.Edited(r => r with { DueAt = Due.Plus(0.9), Title = "Edited" }, Due.Plus(0.5));
         Assert.Equal(row with { Title = "Edited" }, edited);
         Assert.Throws<Reminder.Refusal>(() => row.Edited(r => r with { DueAt = Due.Plus(1.9) }, Due.Plus(1.2)));
     }
 
     [Fact]
-    public void AnOlderCopyKeepsBothListsAndRecallsWholeSeconds()
+    public void ARepeatMovedEarlierDoesNotSpendTheOriginalFiresRun()
     {
-        var earlier = Due.Plus(-60);
-        var later = Due.Plus(60);
-        var row = Sample(due: Due) with { RanTimes = [later, T0, earlier] };
-        var current = row with { RanTimes = [later.Plus(0.2), Due.Plus(-120)] };
-        var merged = row.KeepingRunState(current);
-        Assert.Equal(new[] { T0, Due.Plus(-120), earlier, later }, merged.RanTimes);
-        var moved = merged.Edited(r => r with { DueAt = later.Plus(0.8) }, T0);
-        Assert.Equal(new[] { Due.Plus(-120), earlier, later }, moved.RanTimes);
-        Assert.Equal(moved.DueAt, moved.HandledAt);
-        Assert.Equal(moved.DueAt, moved.LastRunFor);
-    }
-
-    [Fact]
-    public void MovingARepeatEarlierClearsTheOldFiresRunMarker()
-    {
-        var r = Sample(due: Due) with { LastRunFor = Due, HandledAt = Due, SnoozedUntil = Due.Plus(60), Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var r = Sample(due: Due) with { HandledAt = Due, SnoozedUntil = Due.Plus(60), Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var record = new RunRecord().Begin(r, RunRecord.Actor.User, RunRecord.Result.Ran, Due, out _);
         var earlier = Due.Plus(-1800);
         var moved = r.Edited(value => value with { DueAt = earlier }, T0);
         var next = earlier.Plus(3600);
-        Assert.Equal(next, moved.Roll(next, TimeZoneInfo.Utc).DueAt);
-        Assert.Null(moved.LastRunFor);
+        Assert.Equal(next, moved.Roll(next, TimeZoneInfo.Utc, record).DueAt);
+        Assert.False(record.Blocks(moved));
     }
 
     [Fact]
     public void AnEarlyFailedCommandKeepsThePreviousRunOfThisFire()
     {
         var command = new Reminder("abcd0001", "Sample", Due, T0, "user")
-            { Action = ReminderAction.Command, Command = "sample", LastRunFor = Due, Repeating = new(Repeat.Every("1h"), Left: 0) };
+            { Action = ReminderAction.Command, Command = "sample", Repeating = new(Repeat.Every("1h"), Left: 0) };
+        var record = new RunRecord().Begin(command, RunRecord.Actor.User, RunRecord.Result.Ran, T0, out var previous)
+            .Begin(command, RunRecord.Actor.User, RunRecord.Result.Started, T0, out var retry);
+        record = record.End(retry, null);
         var failed = command.RanCommand(23, T0, T0.Plus(10));
-        Assert.Equal(Due, failed.LastRunFor);
-        Assert.Null(failed.Roll(Due.Plus(3600), TimeZoneInfo.Utc).Repeating);
+        Assert.Equal(previous, Assert.Single(record.Runs).Id);
+        Assert.Null(failed.Roll(Due.Plus(3600), TimeZoneInfo.Utc, record).Repeating);
     }
 
     [Fact]

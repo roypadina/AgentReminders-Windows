@@ -320,6 +320,95 @@ public sealed partial class VectorTests
         node is null ? null : Json.Parse(Expand(Json.Write(node, JsonStyle.Line), home, json: true));
 
     [Fact]
+    public void Runs() => Each("runs", (c, input) =>
+    {
+        var operation = S(input, "operation");
+        var record = input["runs"] is JsonObject json ? RunRecord.FromJson(json) : new();
+        JsonNode? result;
+        switch (operation)
+        {
+            case "blocks":
+                result = record.Blocks(Reminder.FromJson(input["reminder"]), input.Read("except", Json.Guid));
+                break;
+            case "spentSlots":
+                var r = Reminder.FromJson(input["reminder"]);
+                result = Json.Object(("spent", record.IsSpent(r)),
+                    ("slots", Json.Array(record.SpentSlots(r, D(input, "before"), Zone(input)).Select(time => time.Iso()))));
+                break;
+            case "cutOff":
+                result = record.CutOff(Json.Array(input["except"]).Select(Json.Guid).ToHashSet()).ToJson();
+                break;
+            case "prune":
+                result = record.Prune(Json.Array(input["reminders"]).Select(Reminder.FromJson).ToArray(), D(input, "now")).ToJson();
+                break;
+            case "decode":
+                try { result = RunRecord.FromJson(Json.Parse(S(input, "text"))).ToJson(); }
+                catch (Exception e) when (e is DecodeException or ReminderFile.TooNew or ReminderFile.ForeignFile)
+                {
+                    result = Json.Object(("error", true));
+                }
+                break;
+            case "movedOver":
+                var bytes = Encoding.UTF8.GetBytes(S(input, "reminders"));
+                result = Json.Array(record.MovedOver(Json.TryParse(bytes)).Runs.Select(run =>
+                {
+                    var row = run.ToJson();
+                    row.Remove("id");
+                    return row;
+                }));
+                break;
+            case "open":
+                CheckOpeningRunFiles(input, Json.Object(c.Expected));
+                return;
+            default:
+                throw new InvalidOperationException($"unknown run operation {operation}");
+        }
+        Equal(c.Expected, result);
+    });
+
+    private static void CheckOpeningRunFiles(JsonObject input, JsonObject expected)
+    {
+        using var temp = new TestFolder();
+        var home = temp.Path;
+        var expectedFailure = expected["afterAppend"].At("failure");
+        var firstPath = Json.AsText(expectedFailure);
+        var relative = firstPath is not null
+            ? firstPath.Split('/')[1]
+            : "state";
+        var path = temp[relative, "reminders.json"];
+        var recordPath = temp[relative, "reminders-runs.json"];
+        var original = Json.AsText(input["runs"]);
+        if (Json.AsText(input["reminders"]) is { } rows) temp.Write(rows, relative, "reminders.json");
+        if (original is not null) temp.Write(original, relative, "reminders-runs.json");
+        var store = new ReminderStore(path, repair: B(input, "repair"));
+        store.Mutate(_ => { });
+        Check(Json.Object(expected["afterNoChange"]));
+        store.Mutate(file => file.Reminders = file.Reminders.Add(Reminder.FromJson(input["append"])));
+        Check(Json.Object(expected["afterAppend"]));
+
+        void Check(JsonObject phase)
+        {
+            string? TextAt(string name) => File.Exists(name) ? File.ReadAllText(name) : null;
+            Assert.Equal(Json.AsText(phase["reminders"]), TextAt(path));
+            var actual = TextAt(recordPath);
+            if (phase["runs"] is JsonObject expectedRuns)
+            {
+                Assert.NotNull(actual);
+                var node = Json.Object(Json.Parse(actual));
+                var index = 0;
+                foreach (var row in Json.Array(node["runs"]).Select(Json.Object))
+                    row["id"] = FormattableString.Invariant($"00000000-0000-0000-0000-{++index:000000000000}");
+                Equal(expectedRuns, node);
+            }
+            else Assert.Equal(Json.AsText(phase["runs"]), actual);
+            var names = Directory.Exists(temp[relative])
+                ? Directory.GetFiles(temp[relative], "*.broken*.json").Select(Path.GetFileName).Order().ToArray() : [];
+            Assert.Equal(Json.Texts(phase["moved"]), names);
+            Assert.Equal(Json.AsText(phase["failure"]) is { } error ? Expand(error, home) : null, store.Failure);
+        }
+    }
+
+    [Fact]
     public void Reminders() => Each("reminders", (c, i) =>
     {
         using var temp = new TestFolder();
@@ -328,6 +417,7 @@ public sealed partial class VectorTests
         var op = S(i, "operation");
         var a = Json.Object(ExpandNode(i, home));
         var p = a["params"] as JsonObject ?? new();
+        var recordInput = a["runs"] is { } runsInput ? RunRecord.FromJson(runsInput) : new();
         var expected = ExpandNode(c.Expected, home);
         if (a["reminder"] is { } record)
         {
@@ -343,12 +433,12 @@ public sealed partial class VectorTests
         switch (op)
         {
             case "handleDue":
-                var (runs, skipped) = Reminder.HandleDue(rows, now, B(a, "allowed"), Json.Int(a["maxRuns"]), Zone(a));
+                var (runs, skipped, _) = Reminder.HandleDue(rows, now, B(a, "allowed"), Json.Int(a["maxRuns"]), Zone(a), record: recordInput);
                 resultList = Json.Object(("reminders", StoredRows(rows)), ("runs", Json.Array(runs)), ("skipped", Json.Array(skipped)));
                 break;
             case "followSeries":
                 var existing = rows.Select(x => x.Id).ToHashSet(StringComparer.Ordinal);
-                Reminder.FollowSeries(rows, now, Zone(a));
+                Reminder.FollowSeries(rows, now, Zone(a), runs: recordInput);
                 resultList = StoredRows(rows.Select(r => existing.Contains(r.Id) ? r : r with { Id = "{id}" }));
                 break;
             case "agentMarks":

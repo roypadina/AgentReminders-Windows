@@ -58,6 +58,34 @@ public sealed class TerminalLauncherTests : IDisposable
     }
 
     [Theory]
+    [InlineData("exit locked")]
+    [InlineData("helper claimed")]
+    [InlineData("console closed")]
+    [InlineData("claim cannot be made")]
+    public async Task ADispatchedRunWithAnUncertainStartLeavesDoubt(string problem)
+    {
+        var plan = Plan(Launcher.Powershell);
+        var pending = Terminal(timeout: 1000).Launch(plan);
+        var record = AgentRun.RecordPath(Runs, plan.RunID);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!File.Exists(record) && clock.Elapsed < TimeSpan.FromSeconds(3)) await Task.Delay(10);
+        Assert.True(File.Exists(record));
+        var claimed = AgentRun.ClaimedPath(Runs, plan.RunID);
+        var exit = AgentRun.ExitPath(Runs, plan.RunID);
+        using var hold = problem == "exit locked" ? Files.Lock(exit, TimeSpan.Zero) : null;
+        if (problem == "exit locked") Files.Claim(AgentRun.StartedPath(Runs, plan.RunID));
+        else if (problem is "helper claimed" or "console closed")
+        {
+            Files.Claim(claimed);
+            if (problem == "console closed") Files.Write(exit, "129 0\n"u8);
+        }
+        else Directory.CreateDirectory(claimed);
+        var outcome = await pending.WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.Contains("has not confirmed that it started", outcome.Error);
+        Assert.True(outcome.Doubt);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(3)]
@@ -106,7 +134,11 @@ public sealed class TerminalLauncherTests : IDisposable
         await Task.Delay(150);
         Files.Write(AgentRun.ExitPath(Runs, plan.RunID), System.Text.Encoding.UTF8.GetBytes(FormattableString.Invariant($"{status} {seconds}\n")));
         var result = await pending;
-        if (failed) Assert.Contains($"status {status}", result.Error);
+        if (failed)
+        {
+            Assert.Contains($"status {status}", result.Error);
+            Assert.True(result.Doubt);
+        }
         else Assert.Null(result.Error);
     }
 
@@ -138,6 +170,7 @@ public sealed class TerminalLauncherTests : IDisposable
         var result = await pending;
         Assert.Contains("the agent did not start", result.Error);
         Assert.Contains(AgentRun.ErrorPath(Runs, plan.RunID), result.Error);
+        Assert.False(result.Doubt);
     }
 
     [Fact]

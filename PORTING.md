@@ -28,6 +28,8 @@ Agent Reminders for Windows is a second app in C# that behaves and looks like th
 - `reminders.json` has the Mac's form: keys and their order, two spaces, `"key" : value`, dates as whole seconds in ISO 8601, nil left out. Lenient where Swift is lenient, strict where it throws. `--json` is the same, with `/` not escaped.
 - A value that does not decode never crashes: go through the helpers in `Json.cs`.
 
+- `reminders-runs.json` holds run attempts and series links. Under `reminders.lock`, save it before `reminders.json`, which marks migration with `"runRecord": 1`. Only migration reads the old run fields and Windows claim files.
+
 ## Files and programs
 - Only `Files.cs` touches files of the app. Read its comment first. Under the lock: read again, change, save, and only then act. A lock or a save that fails means that nothing starts.
 - Nothing may depend on clean-up code: Windows ends programs without running it.
@@ -35,7 +37,7 @@ Agent Reminders for Windows is a second app in C# that behaves and looks like th
 - Secrets: `ISecretStore`. Never in a log, an error, an argument or a stored file.
 
 ## Different on purpose
-- Without the lock nothing is written: the Mac goes on without it. A busy file refuses one change, not all until restart.
+- Both apps require the lock before writing. On Windows, a temporarily busy reminders or run record file is retried.
 - A launch has worked when the agent started, not when a window opened: `agent-run` says so in the run folder.
 - A prompt too long for a Windows command line goes as "Read <file> and act on it".
 - Prompt and command files: a byte order mark is dropped and UTF-16 with a mark is read, because Windows PowerShell 5.1 writes both.
@@ -43,6 +45,6 @@ Agent Reminders for Windows is a second app in C# that behaves and looks like th
 
 ## Tests
 - xunit v3. One file per Swift test file, same test names in C# case, every assertion kept. What cannot apply is listed at the top of the file with the reason. A test is never weakened to pass.
-- Vectors: `Vector.Cases("cli")`. They are written by the Swift tests; never edit them here.
+- Vectors: `VectorTests` includes the CLI, file, reminder and run record cases. They are written by the Swift tests; never edit them here.
 - Folders come from `TestFolder`. Never the real home, `~/.claude`, `~/.codex`, the Mac app's data, a real agent or a real ntfy server. Outside Windows the program refuses to run without `AGENT_REMINDERS_HOME`.
 - No names, hosts, topics or folders of real people.

@@ -10,7 +10,7 @@ public sealed class FollowupTests
     private static ReminderStore Seed(TestFolder folder, params Reminder[] rows)
     {
         var file = new ReminderStore(folder["reminders.json"], lockWait: TimeSpan.Zero);
-        file.Mutate(f => f.Reminders = rows.ToValueList());
+        folder.Write(ReminderStore.Encode(new(rows.ToValueList())), "reminders.json");
         return file;
     }
 
@@ -406,32 +406,27 @@ public sealed class FollowupTests
     }
 
     [Fact]
-    public async Task DueRetriesWhenListingReturns()
+    public async Task DueRetriesWhenTheRecordIsFree()
     {
-        if (OperatingSystem.IsWindows()) return;
         using var folder = new TestFolder();
         var clock = new Clock();
         var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120) };
         var other = row with { Id = "bbbb2222", SnoozedUntil = clock.Now.Plus(180) };
         var file = Seed(folder, row, other);
-        folder.Write(Guid.NewGuid().ToString("D"), "runs", $"auto-reminders.json-{other.Id}-{other.DueAt.UtcTicks}-{other.DueAt.UtcTicks}.claim");
+        file.Mutate(data => data.Reminders = [row, other with { Notes = "Example" }]);
         var fake = new ModelFakes();
         using var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
         store.Start();
+        store.PopupPrefs = store.PopupPrefs.Set(PopupPrefs.Kind.Due, agent: null, false);
         clock.Now = clock.Now.Plus(180);
-        var mode = File.GetUnixFileMode(folder["runs"]);
-        try
+        using (Files.Lock(file.RunRecordPath!, TimeSpan.Zero))
         {
-            File.SetUnixFileMode(folder["runs"], UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             store.Tick();
             await store.AutomaticDrain;
             Assert.Empty(fake.Launches);
-            Assert.All(file.Load().Reminders, r => Assert.Null(r.HandledAt));
+            Assert.All(store.Reminders, r => Assert.Null(r.HandledAt));
             Assert.Equal(2, store.PanelDue.Count());
         }
-        finally { File.SetUnixFileMode(folder["runs"], mode); }
-        store.Tick();
-        await store.AutomaticDrain;
         store.Tick();
         await store.AutomaticDrain;
         Assert.Equal(new[] { row.Id, other.Id }, fake.Launches.Select(x => x.Reminder.Id).ToArray());
@@ -654,11 +649,11 @@ public sealed class FollowupTests
         var clock = new Clock();
         var row = Row(folder, clock);
         var file = Seed(folder, row);
-        var first = new ModelFakes { OnLaunch = (_, req) => new TaskCompletionSource<(string?, string)>().Task };
+        var first = new ModelFakes { Prepare = (_, _) => new TaskCompletionSource().Task };
         using (var store = first.Store(file, clock, prefs: On(), home: folder.Path))
         {
             store.Start();
-            Assert.Single(first.Launches);
+            Assert.Equal(RunRecord.Result.Waiting, Assert.Single(file.Load().Runs.Runs).Result);
         }
         var fake = new ModelFakes { OnLaunch = (_, req) => {
             Files.Claim(AgentRun.StartedPath(folder["runs"], req.RunID!));
@@ -688,9 +683,6 @@ public sealed class FollowupTests
         var (byItself, undone, movedBackAfterRestart) = (0, 0, 0);
         var (closedDuringRun, reopened, crashedAfterUndo, historyRuns) = (0, 0, 0, 0);
         var historyChanges = new int[5];
-        string[] classes = ["old would start it again", "old holds back what never ran"];
-        var counts = new int[classes.Length];
-        var shortest = new (int Steps, string? Story)[classes.Length];
         var seeds = int.TryParse(Environment.GetEnvironmentVariable("RUN_ONCE_SEEDS"), out var count) ? count : 200;
         var first = int.TryParse(Environment.GetEnvironmentVariable("RUN_ONCE_FIRST"), out var start) ? start : 0;
         for (var offset = 0; offset < seeds; offset++)
@@ -707,7 +699,9 @@ public sealed class FollowupTests
             string? wrong = null;
             Reminder? now = null;
             var outcomes = new List<((DateTimeOffset Due, DateTimeOffset Fire) Fire, bool Interrupted)>();
-            var abandoned = new HashSet<Reminder>(ReferenceEqualityComparer.Instance);
+            var handedOff = new Dictionary<Guid, (Reminder Row, RunRecord.Actor Actor)>();
+            var settled = new Dictionary<Guid, RunRecord.Result>();
+            var otherID = "bbbb2222";
             var process = 0;
             TaskCompletionSource<(string?, string)>? other = null;
             var row = Row(folder, clock) with { DueAt = clock.Now.Plus(60) };
@@ -717,12 +711,22 @@ public sealed class FollowupTests
             fake.OnLaunch = async (r, request) =>
             {
                 request.Confirm?.Invoke();
-                if (r.Id != "aaaa1111")
+                var entry = Guid.Parse(request.RunID!);
+                var actor = request.Automatic ? RunRecord.Actor.App : RunRecord.Actor.User;
+                var record = file.Load().Runs;
+                var started = record.Runs.SingleOrDefault(run => run.Id == entry);
+                if (started is null || (r.Id, (DateTimeOffset?)r.DueAt, (DateTimeOffset?)r.FireAt, actor, RunRecord.Result.Started) !=
+                    (started.Reminder, started.Due, started.Fire, started.By, started.Result))
+                    wrong ??= $"invalid handoff for {r.Id}: {started}";
+                if (!handedOff.TryAdd(entry, (r, actor))) wrong ??= $"entry {entry} started twice";
+                var launchedBy = process;
+                if (r.Id == otherID)
                 {
                     story.Add("OTHER");
-                    return await (other = new()).Task;
+                    var answer = await (other = new()).Task;
+                    if (launchedBy == process) settled[entry] = RunRecord.Result.Ran;
+                    return answer;
                 }
-                if (request.RunID is { } id) Files.Claim(AgentRun.StartedPath(folder["runs"], id));
                 var fire = (r.DueAt, r.FireAt);
                 story.Add($"{(request.Automatic ? "RAN BY ITSELF" : "RAN")} {r.DueAt:HH:mm:ss}/{r.FireAt:HH:mm:ss} {r.Prompt}");
                 if (request.Automatic) byItself++;
@@ -730,20 +734,16 @@ public sealed class FollowupTests
                     wrong ??= "twice";
                 lost.Remove(fire); // the user decided
                 now = r;
-                var launchedBy = process;
                 var result = await gate.Task;
+                if (launchedBy == process && result.Item1 is null) settled[entry] = RunRecord.Result.Ran;
                 if (result.Item1 is null)
                 {
                     ran.Add(fire);
                     if (launchedBy == process) outcomes.Add((fire, false));
                 }
-                if (r.CanRunFromHistory && (result.Item1 is null || r.DueAt <= clock.Now))
+                if (r.CanRunFromHistory && result.Item1 is null)
                 {
                     settledHistory.Add(fire);
-                    // A snooze made during this run belongs to its settlement too. A later user snooze is a new fire.
-                    var current = new ReminderStore(file.Path, lockWait: TimeSpan.Zero).Load().Reminders.FirstOrDefault(row => row.Id == r.Id);
-                    if (current is { Status: ReminderStatus.Scheduled } && current.DueAt == r.DueAt)
-                        settledHistory.Add((current.DueAt, current.FireAt));
                 }
                 now = null;
                 return result;
@@ -752,9 +752,11 @@ public sealed class FollowupTests
             var restarted = false;
             var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
             store.Start();
+            store.PopupPrefs = store.PopupPrefs.Set(PopupPrefs.Kind.Due, agent: null, false);
             for (var step = 0; step < 40 && wrong is null; step++)
             {
                 var launches = fake.Launches.Count;
+                var existed = store.Reminder(row.Id) is not null;
                 var replay = seed % 32 == 0 && step < regression.Length;
                 var action = replay ? regression[step] : often[random.Next(often.Length)];
                 story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other", "auto", "move back", "reopen", "undo and crash", "run closed history",
@@ -797,21 +799,22 @@ public sealed class FollowupTests
                             reopened++;
                         break;
                     case 6 or 7:
-                        var before = store.Reminder(row.Id);
+                        var diskBefore = file.Load().Reminders.FirstOrDefault(r => r.Id == row.Id);
                         var active = now;
                         if (action == 6) store.Undo(); else store.Redo();
                         undone++;
                         if (launches != fake.Launches.Count) wrong = "launched by Undo";
-                        if (wrong is null && active is not null &&
+                        if (wrong is null && store.UndoRefusal is null && active is not null &&
                             store.Reminder(row.Id) is { Status: ReminderStatus.Scheduled, Auto: true } restored &&
                             restored.FireAt < clock.Now &&
                             restored.DueAt == active.DueAt && restored.FireAt == active.FireAt &&
                             !Store.SameAction(restored, active) &&
-                            (before?.Status != ReminderStatus.Scheduled || before.FireAt != restored.FireAt ||
-                                before.DueAt != restored.DueAt || !Store.SameAction(before, restored)))
+                            (diskBefore?.Status != ReminderStatus.Scheduled || diskBefore.FireAt != restored.FireAt ||
+                                diskBefore.DueAt != restored.DueAt || !Store.SameAction(diskBefore, restored)))
                         {
                             // Let the old action fail before the tick so its in-flight state cannot hide a launch.
-                            story.Add("check overdue restore");
+                            story.Add($"check overdue restore (disk {diskBefore?.Status}/{diskBefore?.Prompt}, " +
+                                $"restored {restored.Status}/{restored.Prompt}/{restored.HandledAt:HH:mm:ss}, {store.UndoRefusal})");
                             var activeRun = gate;
                             gate = new();
                             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -845,7 +848,16 @@ public sealed class FollowupTests
                     case 13: other?.TrySetResult((null, "")); for (var i = 0; i < 20; i++) await Task.Yield(); break;
                     case 11:
                         clock.Now = (replay ? row.DueAt : clock.Now).Plus(random.Next(1, 90));
+                        var beforeTick = file.Load().Reminders.Where(r => r.Auto && r.NeedsHandling(clock.Now) &&
+                            !store.Launching.Contains(r.Id) && !store.WaitingForTurn(r) &&
+                            (r.Id == otherID || !outcomes.Any(item => item.Fire.Due == r.DueAt &&
+                                (r.FireAt == r.DueAt || r.FireAt == item.Fire.Fire)) &&
+                                !outcomes.LastOrDefault(item => item.Fire.Due == r.DueAt).Interrupted)).ToArray();
                         store.Tick();
+                        foreach (var eligible in beforeTick)
+                            if (!store.WaitingForTurn(eligible) && !fake.Launches.Skip(launches).Any(call => call.Request.Automatic &&
+                                (call.Reminder.Id, call.Reminder.DueAt, call.Reminder.FireAt) == (eligible.Id, eligible.DueAt, eligible.FireAt)))
+                                wrong ??= $"eligible fire was neither queued nor launched: {eligible.Id} at {eligible.FireAt:HH:mm:ss}";
                         break;
                     case 18:
                         if (store.Reminder(row.Id) is { CanRunFromHistory: true } fromHistory &&
@@ -912,72 +924,81 @@ public sealed class FollowupTests
                             outcomes.Add(((cut.DueAt, cut.FireAt), true));
                         }
                         // Moving a reminder can queue its new fire while an older turn still waits.
+                        var beforeCrash = file.Load();
                         foreach (var turn in store.QueuedTurns(row.Id))
-                            if (!abandoned.Contains(turn) && (now?.DueAt != turn.DueAt || now.FireAt != turn.FireAt))
-                                outcomes.Add(((turn.DueAt, turn.FireAt), true));
+                            if (beforeCrash.Reminders.FirstOrDefault(r => r.Id == row.Id) is { } waitingRow &&
+                                beforeCrash.Runs.IsWaiting(turn.Entry, waitingRow))
+                                outcomes.Add(((turn.Notice.DueAt, turn.Notice.FireAt), true));
                         store.Dispose();
                         process++;
                         (now, gate) = (null, new());
-                        abandoned.Clear();
                         restarted = true;
                         store = fake.Store(new(file.Path, lockWait: TimeSpan.Zero), clock, prefs: On(), home: folder.Path);
                         store.Start();
                         break;
                 }
 
-                if (store.Reminder(row.Id) is { Status: ReminderStatus.Scheduled } scheduled
-                    && !store.Launching.Contains(row.Id) && !store.WaitingForTurn(scheduled))
+                var record = file.Load().Runs;
+                var context = $"seed {seed}, step {step + 1}: {string.Join(", ", story)}";
+                Assert.NotNull(store.Reminder(otherID));
+                if (existed && action != 3 && action is not (6 or 7 or 17)) Assert.NotNull(store.Reminder(row.Id));
+                foreach (var id in new[] { row.Id, otherID })
                 {
-                    var sameDue = outcomes.Where(item => item.Fire.Due == scheduled.DueAt).ToArray();
-                    var waiting = store.QueuedTurns(row.Id).Any(turn => !abandoned.Contains(turn) && turn.DueAt == scheduled.DueAt &&
-                        (scheduled.FireAt == scheduled.DueAt || turn.FireAt == scheduled.FireAt));
-                    var blocked = waiting || (scheduled.DueAt == scheduled.FireAt ? sameDue.Length != 0 :
-                        sameDue.Any(item => item.Fire.Fire == scheduled.FireAt) || sameDue.LastOrDefault().Interrupted);
-                    var record = file.Load().Runs;
-                    string Excerpt() =>
-                        $"seed {seed}, step {step + 1}, {scheduled.DueAt:HH:mm:ss}/{scheduled.FireAt:HH:mm:ss}: {string.Join(", ", story)}";
-                    if (record.Blocks(scheduled) != blocked)
+                    var current = store.Reminder(id);
+                    var turns = store.QueuedTurns(id).ToArray();
+                    foreach (var waiting in record.Runs.Where(run => run.Reminder == id && run.Result == RunRecord.Result.Waiting))
                     {
-                        var actual = record.Runs.Where(run => run.Reminder == row.Id)
-                            .Select(run => $"{run.Result} {run.Due:HH:mm:ss}/{run.Fire:HH:mm:ss}");
-                        Assert.Fail($"expected record to {(blocked ? "block" : "allow")}; {Excerpt()}\n" +
-                            $"Record: {string.Join(", ", actual)}. Expected outcomes: {string.Join(", ", outcomes)}. Waiting for this fire: {waiting}");
+                        var queued = Assert.Single(turns, turn => turn.Entry == waiting.Id).Notice;
+                        Assert.Equal((queued.DueAt, queued.FireAt, RunRecord.Actor.App), (waiting.Due!.Value, waiting.Fire!.Value, waiting.By));
                     }
-                    var legacy = store.LegacyBlocks(scheduled);
-                    var oldWouldStart = !legacy && !(scheduled.HandledAt >= scheduled.FireAt);
-                    if (blocked ? oldWouldStart : legacy)
+                    foreach (var attempt in record.Runs.Where(run => run.Reminder == id && run.Result is RunRecord.Result.Started or RunRecord.Result.Ran))
                     {
-                        var kind = blocked ? 0 : 1;
-                        counts[kind]++;
-                        if (shortest[kind].Steps == 0 || step + 1 < shortest[kind].Steps)
-                            shortest[kind] = (step + 1, Excerpt());
+                        Assert.True(handedOff.TryGetValue(attempt.Id, out var sent), context);
+                        Assert.Equal((sent.Row.DueAt, sent.Row.FireAt, sent.Actor), (attempt.Due!.Value, attempt.Fire!.Value, attempt.By));
                     }
+                    foreach (var (entry, result) in settled.Where(pair => handedOff[pair.Key].Row.Id == id))
+                        if (!store.ResultPending(id))
+                            Assert.Equal(result, Assert.Single(record.Runs, run => run.Id == entry).Result);
+                    if (current is not { Status: ReminderStatus.Scheduled } || store.Launching.Contains(id) ||
+                        store.WaitingForTurn(current)) continue;
+                    if (current.Auto && current.State(clock.Now) == ReminderState.Due)
+                        Assert.Contains(store.PanelDue, shown => shown.Id == id);
+                    if (id != row.Id) continue;
+                    var sameDue = outcomes.Where(item => item.Fire.Due == current.DueAt).ToArray();
+                    var waitingHere = record.Runs.Any(run => run.Reminder == id && run.Result == RunRecord.Result.Waiting &&
+                        run.Due == current.DueAt && (current.FireAt == current.DueAt || run.Fire == current.FireAt));
+                    var blocked = waitingHere || (current.DueAt == current.FireAt ? sameDue.Length != 0 :
+                        sameDue.Any(item => item.Fire.Fire == current.FireAt) || sameDue.LastOrDefault().Interrupted);
+                    Assert.True(record.Blocks(current) == blocked,
+                        $"Expected this fire to {(blocked ? "wait" : "run")}, {current.DueAt:HH:mm:ss}/{current.FireAt:HH:mm:ss}: {context}. " +
+                        $"Record: {string.Join(", ", record.Runs)}. Expected outcomes: {string.Join(", ", outcomes)}");
                 }
             }
             store.Dispose();
             Assert.True(wrong is null, $"{wrong}, seed {seed}: {string.Join(", ", story)}");
             if (seed % 16 == 0)
             {
-                await CheckHistoryRepeatBudget(new Random(seed));
                 var exit = random.Next(2) == 0 ? 0 : random.Next(1, 256);
                 var snooze = random.Next(60, 600);
                 var left = random.Next(1, 4);
                 var delay = random.Next(1, 60);
                 try
                 {
-                    await RunOnceTests.CheckCommandReopen(exit, snooze);
-                    await RunOnceTests.CheckPassedSlotBudget(left, delay);
+                    var patience = TimeSpan.FromSeconds(20);
+                    await CheckHistoryRepeatBudget(new Random(seed)).WaitAsync(patience);
+                    await RunOnceTests.CheckCommandReopen(exit, snooze).WaitAsync(patience);
+                    await RunOnceTests.CheckPassedSlotBudget(left, delay).WaitAsync(patience);
                     switch (seed / 16 % 4)
                     {
-                        case 0: await RunOnceTests.CheckRetryAfterSnoozing(snooze); break;
-                        case 1: await RunOnceTests.CheckFailedRepeatStart(delay, random.Next(2) == 0); break;
-                        case 2: await RunOnceTests.CheckRepeatSnoozedPastItsRun(delay); break;
-                        case 3: await RunOnceTests.CheckUndoOfInterruptedFinalRun(60 + delay); break;
+                        case 0: await RunOnceTests.CheckRetryAfterSnoozing(snooze).WaitAsync(patience); break;
+                        case 1: await RunOnceTests.CheckFailedRepeatStart(delay, random.Next(2) == 0).WaitAsync(patience); break;
+                        case 2: await RunOnceTests.CheckRepeatSnoozedPastItsRun(delay).WaitAsync(patience); break;
+                        case 3: await RunOnceTests.CheckUndoOfInterruptedFinalRun(60 + delay).WaitAsync(patience); break;
                     }
                 }
-                catch (Xunit.Sdk.XunitException error)
+                catch (Exception error) when (error is Xunit.Sdk.XunitException or TimeoutException)
                 {
-                    Assert.Fail($"seed {seed}, command exit {exit}, snooze {snooze}s, repeat left {left}, delay {delay}s: {error.Message}");
+                    Assert.Fail($"seed {seed}, command exit {exit}, snooze {snooze}s, repeat left {left}, delay {delay}s: {error}");
                 }
             }
             // Keep every transition in the short run. Longer runs vary the timing and the order across seeds.
@@ -988,23 +1009,12 @@ public sealed class FollowupTests
                     restoreSnoozed: seed >= 5 && reviewOrder == 4 && random.Next(2) == 0);
             }
 
-            Task<string?>? Click(Reminder? shown, bool fromHistory = false)
-            {
-                var before = store.QueuedTurns(row.Id).ToHashSet(ReferenceEqualityComparer.Instance);
-                var run = store.Run(row.Id, shown: shown, fromHistory: fromHistory);
-                foreach (var turn in store.QueuedTurns(row.Id))
-                    if (before.Contains(turn) && (shown?.Status != ReminderStatus.Scheduled || shown.DueAt != turn.DueAt ||
-                        shown.FireAt != turn.FireAt || !shown.Auto))
-                        abandoned.Add(turn);
-                return run;
-            }
+            Task<string?>? Click(Reminder? shown, bool fromHistory = false) =>
+                store.Run(row.Id, shown: shown, fromHistory: fromHistory);
 
             bool Cli(params string[] args) =>
                 CLI.Run(args, new(file.Path), folder.Env(), clock.Now, calendar: TimeZoneInfo.Utc).Status == 0;
         }
-        if (Environment.GetEnvironmentVariable("RUN_ONCE_STORY") is { } path)
-            File.AppendAllLines(path, classes.Select((kind, i) =>
-                $"{kind} | {counts[i]} | {shortest[i].Steps} | {shortest[i].Story}"), System.Text.Encoding.UTF8);
         if (seeds >= 100)
         {
             Assert.True(byItself > seeds / 6 && undone > seeds * 2 && movedBackAfterRestart > 0, $"{byItself} {undone} {movedBackAfterRestart}");
@@ -1064,7 +1074,8 @@ public sealed class FollowupTests
         Assert.Null(await run);
         var second = Assert.Single(store.Reminders);
         Assert.Equal(next, second.DueAt);
-        if (fake.Launches.Count == 1) Assert.Equal(0, second.Repeating?.Left);
+        var moved = next != r.DueAt.Plus(86_400);
+        if (fake.Launches.Count == 1) Assert.Equal(moved ? 1 : 0, second.Repeating?.Left);
         else Assert.Equal(ReminderStatus.Done, second.Status);
         if (clock.Now < next) clock.Now = next.Plus(1);
         store.Tick();
@@ -1073,8 +1084,8 @@ public sealed class FollowupTests
         clock.Now = next.Plus(2 * 86_400);
         store.Tick();
         await store.AutomaticDrain;
-        Assert.Equal(2, fake.Launches.Count);
-        Assert.Equal(new[] { r.DueAt, next }, fake.Launches.Select(call => call.Reminder.DueAt));
+        var expected = moved ? new[] { r.DueAt, next, next.Plus(2 * 86_400) } : new[] { r.DueAt, next };
+        Assert.Equal(expected, fake.Launches.Select(call => call.Reminder.DueAt));
 
         void Cli(params string[] args)
         {

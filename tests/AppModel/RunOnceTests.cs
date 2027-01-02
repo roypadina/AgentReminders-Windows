@@ -10,8 +10,19 @@ public sealed class RunOnceTests
     private static ReminderStore Seed(TestFolder folder, params Reminder[] rows)
     {
         var file = new ReminderStore(folder["reminders.json"], lockWait: TimeSpan.Zero);
-        file.Mutate(f => f.Reminders = rows.ToValueList());
+        folder.Write(ReminderStore.Encode(new(rows.ToValueList())), "reminders.json");
         return file;
+    }
+
+    private static void RecordRun(ReminderStore file, Reminder row, DateTimeOffset due) =>
+        file.Mutate(data => data.Runs = data.Runs.Begin(row with { DueAt = due, SnoozedUntil = null },
+            RunRecord.Actor.User, RunRecord.Result.Ran, due, out _));
+
+    private static DateTimeOffset[] RunTimes(ReminderStore file, Reminder row)
+    {
+        var record = file.Load().Runs;
+        return record.Runs.Where(run => run.Due is not null && record.Root(run.Reminder) == record.Root(row.Id))
+            .Select(run => run.Due!.Value).Distinct().Order().ToArray();
     }
 
     [Theory]
@@ -67,7 +78,7 @@ public sealed class RunOnceTests
             await store.AutomaticDrain;
             Assert.Equal(1, runs);
             Assert.Equal(exit, store.Reminder(row.Id)!.ExitStatus);
-            if (exit == 0) Assert.Equal(row.DueAt, store.Reminder(row.Id)!.LastRunFor);
+            Assert.Contains(row.DueAt, RunTimes(file, row));
         }
 
         if (exit == 0) Cli(file, folder, clock, "reopen", row.Id);
@@ -102,7 +113,7 @@ public sealed class RunOnceTests
         Assert.Null(store.Save(row.Id, r => r with { DueAt = row.DueAt }));
         gate.SetResult((null, ""));
         Assert.Null(await early);
-        Assert.Equal(new[] { next }, store.Reminder(row.Id)!.RanTimes);
+        Assert.Contains(next, RunTimes(store.File, row));
         gate = new();
         clock.Now = row.DueAt;
         store.Tick();
@@ -126,8 +137,10 @@ public sealed class RunOnceTests
     {
         using var folder = new TestFolder();
         var clock = new Clock();
-        var row = MinuteRepeat(folder, clock, 2) with { RanTimes = [clock.Now.Plus(150), clock.Now.Plus(180)] };
+        var row = MinuteRepeat(folder, clock, 2);
         var file = Seed(folder, row);
+        RecordRun(file, row, clock.Now.Plus(150));
+        RecordRun(file, row, clock.Now.Plus(180));
         clock.Now = clock.Now.Plus(181);
         Cli(file, folder, clock, "done", row.Id);
         var successor = Assert.Single(file.Load().Reminders, r => r.Id != row.Id);
@@ -188,7 +201,7 @@ public sealed class RunOnceTests
         Assert.Null(store.UndoRefusal);
         gate.SetResult((null, ""));
         Assert.Null(await run);
-        Assert.Equal(new[] { nextTime }, store.Reminder(row.Id)!.RanTimes);
+        Assert.Contains(nextTime, RunTimes(store.File, row));
         store.Redo();
         Assert.Null(store.UndoRefusal);
         Assert.Equal(nextTime, store.Reminder(next.Id)!.DueAt);
@@ -229,6 +242,37 @@ public sealed class RunOnceTests
         await after.AutomaticDrain;
         Assert.Equal(until, Assert.Single(fake.Launches).Reminder.FireAt);
         Assert.Contains(after.PanelDue, r => r.Id == row.Id);
+    }
+
+    [Fact]
+    public async Task UndoGoesOnAfterAnUndoThatWaitsForAClick()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(60) };
+        var gate = new TaskCompletionSource<(string?, string)>();
+        var fake = Running(folder, (_, _) => gate.Task);
+        using var store = fake.Store(Seed(folder, row), clock, prefs: On(), home: folder.Path);
+        store.Start();
+        Assert.True(store.Close([row.Id], ReminderStatus.Done));
+        Assert.True(store.Reopen([row.Id]));
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(row.Id));
+        clock.Now = row.DueAt;
+        store.Tick();
+        Assert.True(store.Close([row.Id], ReminderStatus.Done));
+        gate.SetResult((null, ""));
+        Assert.Null(await run);
+        clock.Now = row.DueAt.Plus(30);
+        store.Undo();
+        Assert.Contains(store.PanelDue, r => r.Id == row.Id);
+        store.Undo();
+        Assert.Null(store.UndoRefusal);
+        Assert.Equal(ReminderStatus.Done, store.Reminder(row.Id)!.Status);
+        store.Redo();
+        Assert.Null(store.UndoRefusal);
+        Assert.Contains(store.PanelDue, r => r.Id == row.Id);
+        await store.AutomaticDrain;
+        Assert.Single(fake.Launches);
     }
 
     [Fact]
@@ -279,7 +323,7 @@ public sealed class RunOnceTests
             clock.Now = row.DueAt.Plus(60);
             store.Tick();
             Assert.Equal(new[] { row.DueAt, clock.Now }, fake.Launches.Select(call => call.Reminder.DueAt));
-            Assert.Equal(row.DueAt, store.Reminder(row.Id)!.LastRunFor);
+            Assert.True(file.Load().Runs.Blocks(store.Reminder(row.Id)!));
             Cli(file, folder, clock, "snooze", row.Id, "--in", "10m");
             Cli(file, folder, clock, "dismiss", row.Id);
         }
@@ -446,7 +490,6 @@ public sealed class RunOnceTests
         Assert.Contains(after.PanelDue, r => r.Id == row.Id);
         var record = file.Load().Runs;
         Assert.Equal(RunRecord.Result.Unknown, Assert.Single(record.Runs).Result);
-        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
         Assert.True(record.Blocks(after.Reminder(row.Id)!));
     }
 
@@ -498,7 +541,7 @@ public sealed class RunOnceTests
             Assert.Equal(until, Assert.Single(fake.Launches).Reminder.FireAt);
         }
         if (legacy)
-            file.Mutate(data => data.Reminders = [Assert.Single(data.Reminders) with { HandledAt = null, LastRunFor = null }]);
+            file.Mutate(data => data.Reminders = [Assert.Single(data.Reminders) with { HandledAt = null }]);
 
         Cli(file, folder, clock, "reopen", row.Id);
         Cli(file, folder, clock, "snooze", row.Id, "--in", "10m");
@@ -512,7 +555,6 @@ public sealed class RunOnceTests
         await after.AutomaticDrain;
         Assert.Empty(later.Launches);
         Assert.Contains(after.PanelDue, r => r.Id == row.Id && r.FireAt == until);
-        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
         Assert.True(file.Load().Runs.Blocks(after.Reminder(row.Id)!));
     }
 
@@ -539,7 +581,6 @@ public sealed class RunOnceTests
         after.Start();
         await after.AutomaticDrain;
         Assert.DoesNotContain(fake.Launches, x => x.Request.Automatic);
-        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
         var record = file.Load().Runs;
         Assert.True(record.Blocks(after.Reminder(row.Id)!));
         Assert.Equal([until, row.DueAt.Plus(600)], record.Runs.Select(run => run.Fire!.Value));
@@ -587,7 +628,6 @@ public sealed class RunOnceTests
             await store.AutomaticDrain;
         }
         Cli(file, folder, clock, "reopen", row.Id);
-        file.Mutate(data => data.Reminders = [Assert.Single(data.Reminders) with { LastRunFor = null }]);
         Cli(file, folder, clock, "snooze", row.Id, "--in", "1h");
         Cli(file, folder, clock, "dismiss", row.Id);
         Cli(file, folder, clock, "reopen", row.Id);
@@ -596,7 +636,6 @@ public sealed class RunOnceTests
         after.Start();
         await after.AutomaticDrain;
         Assert.Empty(fake.Launches);
-        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
         Assert.True(file.Load().Runs.Blocks(after.Reminder(row.Id)!));
     }
 
@@ -611,8 +650,8 @@ public sealed class RunOnceTests
         using var folder = new TestFolder();
         var clock = new Clock();
         var row = MinuteRepeat(folder, clock, 1);
-        if (previouslyRan) row = row with { RanTimes = [row.DueAt] };
         var file = Seed(folder, row);
+        if (previouslyRan) RecordRun(file, row, row.DueAt);
         var gate = new TaskCompletionSource<(string?, string)>();
         var fake = new ModelFakes { OnLaunch = (_, _) => gate.Task };
         using var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
@@ -622,8 +661,8 @@ public sealed class RunOnceTests
         Assert.Null(store.Save(row.Id, x => x with { DueAt = earlier }));
         gate.SetResult(("Could not start", ""));
         Assert.Equal("Could not start", await run);
-        Assert.False(file.Load().Runs.IsSpent(row));
-        Assert.Empty(file.Load().Runs.SpentSlots(store.Reminder(row.Id)!, row.DueAt.Plus(60), TimeZoneInfo.Utc));
+        Assert.Equal(previouslyRan, file.Load().Runs.IsSpent(row));
+        Assert.Equal(previouslyRan ? [row.DueAt] : Array.Empty<DateTimeOffset>(), file.Load().Runs.SpentSlots(store.Reminder(row.Id)!, row.DueAt.Plus(60), TimeZoneInfo.Utc));
         gate = new();
         clock.Now = earlier.Plus(59);
         store.Tick();
@@ -690,69 +729,6 @@ public sealed class RunOnceTests
     }
 
     [Fact]
-    public void ShutdownRemovesDeletedClaimsAfterUndoIsNoLongerAvailable()
-    {
-        using var folder = new TestFolder();
-        var clock = new Clock();
-        var row = MinuteRepeat(folder, clock, 0);
-        var file = Seed(folder, row);
-        clock.Now = row.DueAt;
-        var fake = Running(folder, (_, _) => new TaskCompletionSource<(string?, string)>().Task);
-        using (var first = fake.Store(file, clock, prefs: On(), home: folder.Path)) first.Start();
-        Assert.Single(fake.Launches);
-        using (var store = fake.Store(new(file.Path), clock, prefs: On(), home: folder.Path))
-        {
-            store.Start();
-            Assert.Contains("result", store.Failures[row.Id].Message);
-            Assert.True(store.Close([row.Id], ReminderStatus.Dismissed));
-        }
-
-        var claim = file.ClaimPath(row)!;
-        var foreign = new ReminderStore(folder["alternate.json"]).ClaimPath(row)!;
-        File.Copy(claim, foreign);
-        var closed = (row with { Id = "bbbb2222" }).Closed(ReminderStatus.Dismissed, "user", clock.Now);
-        var active = row with { Id = "cccc3333", DueAt = clock.Now.Plus(60) };
-        file.Mutate(data => data.Reminders = [.. data.Reminders, closed, active]);
-        var closedClaim = file.ClaimPath(closed)!;
-        File.Copy(claim, closedClaim);
-        using (var next = fake.Store(new(file.Path), clock, prefs: On(), home: folder.Path))
-        {
-            next.Start();
-            Assert.True(next.Delete([row.Id]));
-            Assert.True(File.Exists(claim));
-            next.Undo();
-            Assert.NotNull(next.Reminder(row.Id));
-            Assert.True(next.Delete([row.Id]));
-            Assert.NotNull(next.Run(active.Id));
-            Assert.True(next.Delete([active.Id]));
-        }
-        TerminalLauncher.RemoveOldRuns(folder["runs"], DateTimeOffset.UtcNow.AddDays(365));
-        Assert.False(File.Exists(claim));
-        Assert.True(File.Exists(foreign));
-        Assert.True(File.Exists(closedClaim));
-        Assert.True(File.Exists(file.ClaimPath(active)!));
-    }
-
-    [Fact]
-    public void ShutdownKeepsClaimsWhenTheReminderListCannotBeRead()
-    {
-        using var folder = new TestFolder();
-        var clock = new Clock();
-        var row = Row(folder, clock);
-        var file = Seed(folder, row);
-        var fake = Running(folder, (_, _) => new TaskCompletionSource<(string?, string)>().Task);
-        using (var first = fake.Store(file, clock, prefs: On(), home: folder.Path)) first.Start();
-        using (var next = fake.Store(new(file.Path), clock, prefs: On(), home: folder.Path))
-        {
-            next.Start();
-            Assert.True(next.Delete([row.Id]));
-            File.WriteAllText(file.Path!, "{");
-        }
-        Assert.True(File.Exists(file.ClaimPath(row)!));
-        Assert.Equal("{", File.ReadAllText(file.Path!));
-    }
-
-    [Fact]
     public async Task UndoOfAutoOffAfterTheDueTimeWaitsForAClick()
     {
         using var folder = new TestFolder();
@@ -777,7 +753,7 @@ public sealed class RunOnceTests
         var file = Seed(folder, row);
         var fake = Running(folder, (_, _) => new TaskCompletionSource<(string?, string)>().Task);
         using (var first = fake.Store(file, clock, prefs: On(), home: folder.Path)) first.Start();
-        var original = File.ReadAllText(file.ClaimPath(row)!);
+        var original = Assert.Single(file.Load().Runs.Runs).Id;
         fake.OnLaunch = (_, _) => Task.FromResult<(string?, string)>(("failed", ""));
         using var store = fake.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
         store.Start();
@@ -785,12 +761,12 @@ public sealed class RunOnceTests
         {
             Assert.Equal("failed", await store.Run(row.Id)!);
             store.Tick();
-            Assert.Equal(original, File.ReadAllText(file.ClaimPath(row)!));
+            Assert.Equal(original, Assert.Single(file.Load().Runs.Runs).Id);
         }
         fake.OnLaunch = null;
         Assert.Null(await store.Run(row.Id)!);
         Assert.Equal(6, fake.Launches.Count);
-        Assert.Empty(Directory.GetFiles(folder["runs"], "*.claim"));
+        Assert.DoesNotContain(store.File.Load().Runs.Runs, run => run.Result is RunRecord.Result.Waiting or RunRecord.Result.Started);
     }
 
     [Fact]
@@ -807,10 +783,12 @@ public sealed class RunOnceTests
             var repeat = new Repeat(schedule, Left: left);
             var ran = repeat.Next(due, due, zone)!.Value;
             var now = early ? due.Plus(-60) : ran.Plus(1);
-            var row = Row(folder, new Clock()) with { DueAt = due, Repeating = repeat, RanTimes = [ran.Plus(-1), ran] };
+            var row = Row(folder, new Clock()) with { DueAt = due, Repeating = repeat };
             List<Reminder> list = [row.Closed(ReminderStatus.Done, "user", now)];
             Dictionary<string, string> map = [];
-            Reminder.FollowSeries(list, now, zone, successors: map);
+            var record = new RunRecord().Begin(row with { DueAt = ran.Plus(-1) }, RunRecord.Actor.User, RunRecord.Result.Ran, now, out _)
+                .Begin(row with { DueAt = ran }, RunRecord.Actor.User, RunRecord.Result.Ran, now, out _);
+            Reminder.FollowSeries(list, now, zone, successors: map, runs: record);
             var spent = early ? 1 : 2;
             Assert.Equal(left < spent ? 1 : 2, list.Count);
             Assert.Equal(list.Count - 1, map.Count);
@@ -818,7 +796,7 @@ public sealed class RunOnceTests
             {
                 Assert.Equal(left - spent, list[1].Repeating!.Left);
                 Assert.Equal(row.Id, map[list[1].Id]);
-                if (early) Assert.Equal(ran, list[1].LastRunFor);
+                if (early) Assert.True(record.Follow(list[1].Id, row.Id).Blocks(list[1]));
             }
         }
     }
@@ -900,9 +878,9 @@ public sealed class RunOnceTests
         after.Start();
         await after.AutomaticDrain;
         Assert.Empty(next.Launches);
-        Assert.Equal(row.DueAt, Assert.Single(after.PanelDue).HandledAt);
+        Assert.Equal(clock.Now, Assert.Single(after.PanelDue).HandledAt);
         var saved = Assert.Single(file.Load().Reminders);
-        Assert.Equal(row.DueAt, saved.LastRunFor);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
         Assert.Null(saved.SnoozedUntil);
     }
 
@@ -923,7 +901,7 @@ public sealed class RunOnceTests
         store.Undo();
         Assert.Null(store.UndoRefusal);
         Assert.Null(store.Reminder(row.Id)!.SnoozedUntil);
-        Assert.Equal(row.DueAt, store.Reminder(row.Id)!.LastRunFor);
+        Assert.True(store.File.Load().Runs.Blocks(store.Reminder(row.Id)!));
         Assert.Single(fake.Launches);
     }
 
@@ -978,9 +956,8 @@ public sealed class RunOnceTests
             gate.SetResult((null, ""));
             Assert.Null(await run);
             store.Undo();
-            Assert.Equal(successorTime, store.Reminder(next.Id)!.LastRunFor);
-            file.Mutate(data => data.Reminders = data.Reminders.Select(r =>
-                r.Id == next.Id ? r with { RanTimes = [remembered] } : r).ToValueList());
+            Assert.True(file.Load().Runs.Blocks(store.Reminder(next.Id)!));
+            RecordRun(file, next, remembered);
             store.Undo();
             Assert.Null(store.UndoRefusal);
         }
@@ -989,7 +966,7 @@ public sealed class RunOnceTests
         Assert.Equal(row.Id, restored.Id);
         Assert.Equal(row.Status, restored.Status);
         Assert.Null(restored.HandledAt);
-        Assert.Null(restored.LastRunFor);
+        Assert.False(file.Load().Runs.Blocks(restored));
         var later = new ModelFakes();
         using var after = later.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
         after.Start();
@@ -1000,7 +977,7 @@ public sealed class RunOnceTests
         after.Tick();
         await after.AutomaticDrain;
         Assert.Equal(row.DueAt, Assert.Single(later.Launches).Reminder.DueAt);
-        Assert.Equal(new[] { successorTime, remembered }, restored.RanTimes);
+        Assert.Equal(new[] { row.DueAt, successorTime, remembered }, RunTimes(file, row));
     }
 
     [Fact]
@@ -1047,7 +1024,7 @@ public sealed class RunOnceTests
             Assert.Null(store.Save(row.Id, r => r with { Prompt = "Edited" }));
             gate.SetResult((null, ""));
             await store.AutomaticDrain;
-            Assert.Equal(row.DueAt, Assert.Single(file.Load().Reminders).LastRunFor);
+            Assert.Contains(row.DueAt, RunTimes(file, row));
             clock.Now = row.DueAt.Plus(0.1);
             if (byCommand)
             {
@@ -1072,7 +1049,7 @@ public sealed class RunOnceTests
         Assert.Equal("Updated", saved.Title);
         Assert.Equal(row.DueAt, saved.DueAt);
         Assert.Equal(row.DueAt, saved.HandledAt);
-        Assert.Equal(row.DueAt, saved.LastRunFor);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
     }
 
     [Fact]
@@ -1097,7 +1074,7 @@ public sealed class RunOnceTests
         after.Start();
         var run = Assert.IsAssignableFrom<Task<string?>>(after.Run(row.Id));
         Assert.Null(after.Save(row.Id, r => r with { DueAt = row.DueAt.Plus(-60) }));
-        Assert.Contains(row.DueAt, Assert.Single(file.Load().Reminders).RanTimes);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
         clock.Now = row.DueAt.Plus(5);
         gate.SetResult((null, ""));
         Assert.Null(await run);
@@ -1105,9 +1082,9 @@ public sealed class RunOnceTests
 
         Assert.Equal(later, Assert.Single(next.Launches).Reminder.DueAt);
         var panel = Assert.Single(after.PanelDue);
-        Assert.Equal(row.DueAt, panel.LastRunFor);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
         Assert.Equal(row.DueAt, panel.DueAt);
-        Assert.Equal(later, Assert.Single(Assert.Single(file.Load().Reminders).RanTimes));
+        Assert.Contains(later, RunTimes(file, row));
     }
 
     [Theory]
@@ -1134,8 +1111,8 @@ public sealed class RunOnceTests
             Assert.Equal((ReminderStatus)status, closed.Status);
             Assert.Equal("user", closed.ClosedBy);
             Assert.Equal(closedAt, closed.ClosedAt);
-            Assert.Equal(row.DueAt, closed.HandledAt);
-            Assert.Equal(row.DueAt, closed.LastRunFor);
+            Assert.Null(closed.HandledAt);
+            Assert.Contains(row.DueAt, RunTimes(file, row));
         }
 
         var next = new ModelFakes();
@@ -1148,7 +1125,7 @@ public sealed class RunOnceTests
         Assert.Empty(next.Launches);
         var panel = Assert.Single(after.PanelDue);
         Assert.Equal(row.DueAt, panel.HandledAt);
-        Assert.Equal(row.DueAt, panel.LastRunFor);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
     }
 
     [Theory]
@@ -1163,19 +1140,16 @@ public sealed class RunOnceTests
             { DueAt = clock.Now.Plus(120), Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *")), Left: left) };
         var file = Seed(folder, row);
         var gate = new TaskCompletionSource<(string?, string)>();
-        var first = new ModelFakes { OnLaunch = (_, req) =>
-        {
-            req.Confirm?.Invoke();
-            if (started) Assert.True(Files.Claim(AgentRun.StartedPath(folder["runs"], req.RunID!)));
-            return gate.Task;
-        } };
+        var first = new ModelFakes { OnLaunch = (_, _) => gate.Task };
+        if (!started) first.Prepare = (_, _) => gate.Task;
         using (var store = first.Store(file, clock, prefs: On(), home: folder.Path))
         {
             store.Start();
             Assert.Null(store.Save(row.Id, r => r with { Prompt = "Edited" }));
             clock.Now = row.DueAt;
             store.Tick();
-            Assert.Equal("Edited", Assert.Single(first.Launches).Reminder.Prompt);
+            Assert.Equal("Edited", store.Reminder(row.Id)!.Prompt);
+            Assert.Equal(started ? RunRecord.Result.Started : RunRecord.Result.Waiting, Assert.Single(file.Load().Runs.Runs).Result);
             clock.Now = row.DueAt.Plus(60);
             store.Undo();
             Assert.Null(store.UndoRefusal);
@@ -1320,7 +1294,7 @@ public sealed class RunOnceTests
         Assert.Equal(clock.Now, restored.AgentDoneAt);
         Assert.Equal("sample-agent", restored.AgentBy);
         Assert.Equal("Sample result", restored.AgentNote);
-        Assert.Equal(row.FireAt, restored.LastRunFor);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
     }
 
     [Fact]
@@ -1339,7 +1313,7 @@ public sealed class RunOnceTests
             Assert.Null(store.Save(row.Id, current => current with { Prompt = "Edited" }));
             gate.SetResult((null, ""));
             Assert.Null(await run);
-            Assert.Equal(row.FireAt, Assert.Single(file.Load().Reminders).LastRunFor);
+            Assert.Contains(row.DueAt, RunTimes(file, row));
         }
 
         var after = new ModelFakes();
@@ -1354,7 +1328,7 @@ public sealed class RunOnceTests
             await reopened.AutomaticDrain;
         }
         Assert.Empty(after.Launches);
-        Assert.Equal(row.FireAt, Assert.Single(reopened.PanelDue).LastRunFor);
+        Assert.True(file.Load().Runs.Blocks(Assert.Single(reopened.PanelDue)));
     }
 
     private static async Task MoveAwayDuringRun(Store store, ModelFakes fake, Reminder row, DateTimeOffset moved)
@@ -1390,7 +1364,7 @@ public sealed class RunOnceTests
         reopened.Tick();
         await reopened.AutomaticDrain;
         Assert.Empty(after.Launches);
-        Assert.Equal(row.FireAt, Assert.Single(reopened.PanelDue).LastRunFor);
+        Assert.True(file.Load().Runs.Blocks(Assert.Single(reopened.PanelDue)));
     }
 
     [Fact]
@@ -1415,8 +1389,8 @@ public sealed class RunOnceTests
         gate.SetResult((null, ""));
         await store.AutomaticDrain;
         Assert.Single(fake.Launches, launch => launch.Reminder.Id == row.Id);
-        Assert.Equal(row.FireAt, Assert.Single(store.PanelDue).LastRunFor);
-        Assert.Empty(Directory.GetFiles(folder["runs"], "*.claim"));
+        Assert.True(store.File.Load().Runs.Blocks(Assert.Single(store.PanelDue)));
+        Assert.DoesNotContain(store.File.Load().Runs.Runs, run => run.Result is RunRecord.Result.Waiting or RunRecord.Result.Started);
     }
 
     [Fact]
@@ -1459,12 +1433,12 @@ public sealed class RunOnceTests
         store.Undo();
         gate.SetResult((null, ""));
         await store.AutomaticDrain;
-        Assert.Equal(row.FireAt, Assert.Single(file.Load().Reminders).LastRunFor);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
         store.Redo();
         Assert.Null(store.UndoRefusal);
         var saved = Assert.Single(file.Load().Reminders);
         Assert.Equal(snooze, saved.FireAt);
-        Assert.Null(saved.LastRunFor);
+        Assert.False(file.Load().Runs.Blocks(saved));
         Assert.Equal("Edited", saved.Prompt);
     }
 
@@ -1541,7 +1515,7 @@ public sealed class RunOnceTests
         Assert.Equal(others.Select(r => r.Id).Order(),
             fake.Launches.Where(launch => launch.Request.Automatic).Select(launch => launch.Reminder.Id).Order());
         var panel = Assert.Single(store.PanelDue);
-        Assert.Equal(row.FireAt, panel.LastRunFor);
+        Assert.Contains(row.DueAt, RunTimes(file, row));
         Assert.DoesNotContain("too many", store.LateNote(panel) ?? "", StringComparison.Ordinal);
     }
 
@@ -1579,7 +1553,7 @@ public sealed class RunOnceTests
         }
         Assert.Equal(startFails ? new[] { r.FireAt, r.FireAt } : new[] { r.FireAt },
             fakes.Launches.Select(launch => launch.Reminder.FireAt));
-        Assert.Equal(startFails ? (DateTimeOffset?)null : r.FireAt, saved.LastRunFor);
+        Assert.True(file.Load().Runs.IsSpent(r));
     }
 
     [Theory]
@@ -1599,7 +1573,7 @@ public sealed class RunOnceTests
         var began = new TaskCompletionSource();
         var gate = new TaskCompletionSource<(int, bool)>();
         var calls = 0;
-        var fakes = new ModelFakes { OnCommand = (_, _, _) =>
+        var fakes = new ModelFakes { CommandStarts = status is not null, OnCommand = (_, _, _) =>
         {
             if (++calls != 1) return Task.FromResult((0, false));
             began.SetResult();
@@ -1617,7 +1591,8 @@ public sealed class RunOnceTests
         if (status is { } exit) gate.SetResult((exit, false));
         else gate.SetException(new IOException("Could not start"));
         _ = await run;
-        var saved = Assert.Single(file.Load().Reminders);
+        Assert.Equal(counts, file.Load().Runs.IsSpent(r));
+        fakes.CommandStarts = true;
 
         foreach (var at in new[] { r.FireAt, r.FireAt.Plus(3600) })
         {
@@ -1626,7 +1601,6 @@ public sealed class RunOnceTests
             await store.AutomaticDrain;
         }
         Assert.Equal(counts ? 1 : 2, calls);
-        Assert.Equal(counts ? r.FireAt : (DateTimeOffset?)null, saved.LastRunFor);
     }
 
     [Theory]
@@ -1661,7 +1635,7 @@ public sealed class RunOnceTests
             await store.AutomaticDrain;
         }
         Assert.Equal(undo ? new[] { r.FireAt } : new[] { r.FireAt, moved }, fakes.Launches.Select(launch => launch.Reminder.FireAt));
-        Assert.Equal(undo ? r.FireAt : (DateTimeOffset?)null, saved.LastRunFor);
+        Assert.True(file.Load().Runs.IsSpent(r));
     }
 
     [Fact]
@@ -1746,17 +1720,20 @@ public sealed class RunOnceTests
             after.Start();
             Move(after, row.DueAt.Plus(600));
         }
-        Assert.Contains(row.DueAt, Assert.Single(file.Load().Reminders).RanTimes);
+        var failed = during == "failed start";
+        Assert.Equal(!failed, file.Load().Runs.IsSpent(row));
         using var again = next.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
         again.Start();
         Move(again, row.DueAt);
         clock.Now = row.DueAt;
         again.Tick();
         await again.AutomaticDrain;
-        Assert.Empty(next.Launches);
-        var panel = Assert.Single(again.PanelDue);
-        Assert.Equal(row.Id, panel.Id);
-        Assert.Equal(row.DueAt, panel.LastRunFor);
+        if (failed) Assert.Equal(row.Id, Assert.Single(next.Launches).Reminder.Id);
+        else
+        {
+            Assert.Empty(next.Launches);
+            Assert.Equal(row.Id, Assert.Single(again.PanelDue).Id);
+        }
 
         void Move(Store store, DateTimeOffset due)
         {
@@ -1865,7 +1842,7 @@ public sealed class RunOnceTests
             var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(row.Id));
             store.Undo();
             Assert.Equal(row.DueAt, Assert.Single(file.Load().Reminders).DueAt);
-            Assert.Contains(moved, Assert.Single(file.Load().Reminders).RanTimes);
+            Assert.Contains(moved, RunTimes(file, row));
             gate.SetResult((null, ""));
             Assert.Null(await run);
         }
@@ -1886,23 +1863,24 @@ public sealed class RunOnceTests
         using var folder = new TestFolder();
         var clock = new Clock();
         var earlier = clock.Now.Plus(60);
-        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120), RanTimes = [earlier] };
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120) };
         var moved = row.DueAt.Plus(480);
         var file = Seed(folder, row);
+        RecordRun(file, row, earlier);
         using var store = new ModelFakes().Store(file, clock, prefs: On(), home: folder.Path);
         store.Start();
         Assert.Null(store.Save(row.Id, r => r with { DueAt = moved }));
-        file.Mutate(data => data.Reminders = [data.Reminders[0] with { RanTimes = [row.DueAt] }]);
+        RecordRun(file, row, row.DueAt);
         store.Undo();
         Assert.Null(store.UndoRefusal);
         var restored = Assert.Single(file.Load().Reminders);
-        Assert.Equal(row.DueAt, restored.LastRunFor);
-        Assert.Equal(new[] { earlier, row.DueAt }, restored.RanTimes);
+        Assert.True(file.Load().Runs.Blocks(restored));
+        Assert.Equal(new[] { earlier, row.DueAt }, RunTimes(file, row));
         store.Redo();
         Assert.Null(store.UndoRefusal);
         var redone = Assert.Single(file.Load().Reminders);
         Assert.Equal(moved, redone.DueAt);
-        Assert.Equal(restored.RanTimes, redone.RanTimes);
+        Assert.Equal(new[] { earlier, row.DueAt }, RunTimes(file, row));
     }
 
     [Fact]
@@ -1938,13 +1916,15 @@ public sealed class RunOnceTests
     {
         using var folder = new TestFolder();
         var clock = new Clock();
-        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120), RanTimes = [clock.Now.Plus(240)] };
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120) };
         var file = Seed(folder, row);
+        RecordRun(file, row, clock.Now.Plus(240));
         using var store = new ModelFakes().Store(file, clock, prefs: On(), home: folder.Path);
         store.Start();
         var id = Assert.IsType<string>(store.Add(row));
-        Assert.Empty(store.Reminder(id)!.RanTimes);
-        Assert.Equal(row.RanTimes, store.Reminder(row.Id)!.RanTimes);
+        Assert.DoesNotContain(file.Load().Runs.Runs, run => run.Reminder == id);
+        Assert.DoesNotContain(id, file.Load().Runs.Series.Keys);
+        Assert.Equal(clock.Now.Plus(240), Assert.Single(RunTimes(file, row)));
     }
 
     [Fact]
@@ -2230,7 +2210,7 @@ public sealed class RunOnceTests
     }
 
     [Fact]
-    public async Task CleanUpKeepsOtherFilesAndWhatAnOpenClaimNeeds()
+    public async Task CleanUpKeepsOtherFilesAndTheRecordOutlivesTheOldMarkers()
     {
         using var folder = new TestFolder();
         var clock = new Clock();
@@ -2254,7 +2234,7 @@ public sealed class RunOnceTests
         for (var i = 0; i < 100 && File.Exists(probe); i++) await Task.Delay(20);
         await Task.Delay(100);
         after.Tick();
-        Assert.True(File.Exists(other) && File.Exists(started),
+        Assert.True(File.Exists(other) && !File.Exists(started),
           $"Unrelated file exists = {File.Exists(other)}, started exists = {File.Exists(started)}, card = {after.Failures[r.Id].Message}");
     }
 
@@ -2340,38 +2320,436 @@ public sealed class RunOnceTests
         Assert.Equal("Work began", store.Reminder(id)?.AgentNote);
     }
 
+
     [Fact]
-    public async Task AClaimThatCannotBeMadeWaitsForAClickAndTheNextTurnRuns()
+    public void UndoAndRedoKeepAgentMarksOnTheFireThatReceivedThem()
     {
-        if (OperatingSystem.IsWindows()) return;
         using var folder = new TestFolder();
         var clock = new Clock();
-        var first = Row(folder, clock) with { DueAt = clock.Now.Plus(-1) };
-        var rolling = Row(folder, clock,"bbbb2222") with { Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *"))) };
-        var third = Row(folder, clock,"cccc3333");
-        var file = Seed(folder, first, rolling, third);
-        var gate = new TaskCompletionSource<(string?, string)>();
-        var fakes = new ModelFakes { OnLaunch = (_, request) => { request.Confirm?.Invoke(); return gate.Task; } };
+        var row = Row(folder, clock) with { DueAt = clock.Now.Plus(120) };
+        var file = Seed(folder, row);
+        var moved = row.DueAt.Plus(60);
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock, home: folder.Path);
+        store.Start();
+        Assert.Null(store.Save(row.Id, r => r with { DueAt = moved }));
+        clock.Now = moved;
+        store.Tick();
+        Cli(file, folder, clock, "seen", row.Id, "--note", "Seen at the moved time");
+        store.Tick();
+        store.SetPreference(LaunchSettings.Key.AllowAutomaticRuns, true);
+        store.Undo();
+        var restored = Assert.Single(store.PanelDue);
+        Assert.Equal(row.DueAt, restored.DueAt);
+        Assert.Null(restored.SeenAt);
+        Assert.Empty(fakes.Launches);
+        store.Redo();
+        var redone = store.Reminder(row.Id)!;
+        Assert.Equal(moved, redone.DueAt);
+        Assert.Equal(moved, redone.SeenAt);
+        Assert.Equal("Seen at the moved time", redone.AgentNote);
+        Assert.Empty(fakes.Launches);
+    }
+
+    [Theory]
+    [InlineData(0, 1, null)]
+    [InlineData(1, 0, "missed")]
+    [InlineData(2, 0, "missed")]
+    [InlineData(3, 0, "unknown")]
+    public async Task RestartAtEachWriteAndHandoff(int point, int automatic, string? interrupted)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock) with { Push = true };
+        var file = Seed(folder, row);
+        var before = File.ReadAllBytes(file.Path!);
+        if (point != 0)
+        {
+            byte[]? afterRuns = null;
+            file.BeforeReplacingReminders = () => afterRuns = File.ReadAllBytes(file.RunRecordPath!);
+            file.Mutate(data =>
+            {
+                data.Runs = data.Runs.Begin(row, RunRecord.Actor.App, RunRecord.Result.Waiting, clock.Now, out _);
+                data.Reminders = [row with { HandledAt = clock.Now }];
+            });
+            file.BeforeReplacingReminders = null;
+            if (point == 1)
+            {
+                // The record reached disk. The following reminders.json replacement did not.
+                File.WriteAllBytes(file.Path!, before);
+                Assert.Equal(afterRuns, File.ReadAllBytes(file.RunRecordPath!));
+            }
+            else if (point == 3)
+                file.Mutate(data => data.Runs = data.Runs.End(Assert.Single(data.Runs.Runs).Id, RunRecord.Result.Started));
+        }
+        var fakes = new ModelFakes();
+        using var after = fakes.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
+        after.PopupPrefs = after.PopupPrefs.Set(PopupPrefs.Kind.Due, agent: null, false);
+        after.Start();
+        await after.AutomaticDrain;
+        Assert.Equal(automatic, fakes.Launches.Count);
+        if (interrupted is { } result)
+        {
+            var recovered = file.Load().Runs;
+            Assert.Contains(recovered.Runs, run => run.Result.Raw() == result);
+            Assert.Equal(row.Id, Assert.Single(after.PanelDue).Id);
+            Assert.True(after.Failures.ContainsKey(row.Id));
+            if (point == 1) Assert.Contains(fakes.Announcements, text => text.Contains("List of Runs Was Lost", StringComparison.Ordinal));
+            Assert.Null(await Assert.IsAssignableFrom<Task<string?>>(after.Run(row.Id)));
+            Assert.False(after.ResultPending(row.Id));
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryWaitsForABusyRecordAndThenShowsTheInterruption()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock);
+        var file = Seed(folder, row);
+        file.Mutate(data => data.Runs = data.Runs.Begin(row, RunRecord.Actor.App, RunRecord.Result.Started, clock.Now, out _));
+        var fakes = new ModelFakes();
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        using (Files.Lock(file.RunRecordPath!, TimeSpan.Zero))
+        {
+            store.Start();
+            Assert.Empty(fakes.Launches);
+            Assert.Equal(row.Id, Assert.Single(store.PanelDue).Id);
+            Assert.DoesNotContain(row.Id, store.Failures.Keys);
+        }
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Empty(fakes.Launches);
+        Assert.Equal(RunRecord.Result.Unknown, Assert.Single(file.Load().Runs.Runs).Result);
+        Assert.Contains("result was known", store.Failures[row.Id].Message);
+    }
+
+    [Fact]
+    public async Task AFailedHandoffSaveLeavesTheExactEntryWaitingForTheNextTick()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock);
+        var file = Seed(folder, row);
+        var fakes = new ModelFakes();
+        var prepared = new TaskCompletionSource();
+        var handedOff = 0;
+        fakes.Prepare = (_, _) => prepared.Task;
+        fakes.OnLaunch = (_, request) =>
+        {
+            request.Confirm?.Invoke();
+            handedOff++;
+            return Task.FromResult<(string?, string)>((null, ""));
+        };
         using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
         store.Start();
-        Assert.Single(fakes.Launches);
-        var path = folder["runs"];
-        var mode = File.GetUnixFileMode(path);
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-        try
+        var waiting = Assert.Single(file.Load().Runs.Runs);
+        Assert.Equal(RunRecord.Result.Waiting, waiting.Result);
+        using (Files.Lock(file.RunRecordPath!, TimeSpan.Zero))
         {
-            clock.Now = clock.Now.Plus(65);
-            gate.SetResult((null,""));
+            prepared.SetResult();
             await store.AutomaticDrain;
-            for (var i = 0; i < 5; i++) {
-                clock.Now = clock.Now.Plus(30);
-                store.Tick();
-                await store.AutomaticDrain;
-            }
-            var thirdRan = fakes.Launches.Any(x => x.Reminder.Id==third.Id);
-            Assert.True(thirdRan || store.FileProblem != null || store.Failures.ContainsKey(rolling.Id),
-                $"Third ran = {thirdRan}, rolling queued = {store.RunningAutomatically(rolling.Id)}, third queued = {store.RunningAutomatically(third.Id)}, visible due = {store.PanelDue.Count()}, file problem = {store.FileProblem ?? "none"}");
+            Assert.Equal(0, handedOff);
         }
-        finally { File.SetUnixFileMode(path, mode); }
+        Assert.Equal(waiting, Assert.Single(file.Load().Runs.Runs));
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Equal(1, handedOff);
+        Assert.Equal(waiting with { Result = RunRecord.Result.Ran }, Assert.Single(file.Load().Runs.Runs));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiskFullAtHandoffOrResultRecoversOnTick(bool atResult)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock);
+        var file = Seed(folder, row);
+        var prepared = new TaskCompletionSource();
+        var result = new TaskCompletionSource<(string?, string)>();
+        var starts = 0;
+        var fakes = new ModelFakes
+        {
+            Prepare = (_, _) => prepared.Task,
+            OnLaunch = (_, request) =>
+            {
+                request.Confirm?.Invoke();
+                starts++;
+                return result.Task;
+            },
+        };
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+        store.PopupPrefs = store.PopupPrefs.Set(PopupPrefs.Kind.Due, agent: null, false);
+        store.Start();
+        var waiting = Assert.Single(file.Load().Runs.Runs);
+        if (atResult) prepared.SetResult();
+        file.BeforeWritingRunRecord = () => throw new IOException("Example disk full", unchecked((int)0x80070070));
+        if (atResult) result.SetResult((null, ""));
+        else prepared.SetResult();
+        await store.AutomaticDrain;
+        Assert.Null(file.Failure);
+        Assert.Contains("Example disk full", file.Busy);
+        Assert.Equal(row.Id, Assert.Single(store.PanelDue).Id);
+        Assert.Equal(atResult, store.ResultPending(row.Id));
+        Assert.Equal(atResult ? 1 : 0, starts);
+
+        file.BeforeWritingRunRecord = null;
+        result.TrySetResult((null, ""));
+        store.Tick();
+        await store.AutomaticDrain;
+        store.Tick();
+        Assert.Equal(1, starts);
+        Assert.Equal(ReminderStatus.Done, store.Reminder(row.Id)!.Status);
+        Assert.Equal(waiting with { Result = RunRecord.Result.Ran }, Assert.Single(file.Load().Runs.Runs));
+        Assert.False(store.ResultPending(row.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueuedTurnGivesUpOnlyAfterThreeUnreadableSettingsTicks(bool brief)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock);
+        var file = Seed(folder, row);
+        var prefs = Prefs.File(folder["settings.json"]);
+        prefs.Set(LaunchSettings.Key.AllowAutomaticRuns, true);
+        var prepared = new TaskCompletionSource();
+        var fakes = new ModelFakes
+        {
+            Prepare = (_, _) => prepared.Task,
+            OnLaunch = (_, request) =>
+            {
+                request.Confirm?.Invoke();
+                return Task.FromResult<(string?, string)>((null, ""));
+            },
+        };
+        using var store = fakes.Store(file, clock, prefs: prefs, home: folder.Path);
+        store.Start();
+        var waiting = Assert.Single(file.Load().Runs.Runs);
+        using (brief ? Files.Lock(folder["settings.json"], TimeSpan.Zero) : null)
+        {
+            if (!brief) folder.Write("{", "settings.json");
+            prepared.SetResult();
+            await store.AutomaticDrain;
+            for (var tick = 0; tick < (brief ? 1 : 2); tick++)
+            {
+                store.Tick();
+                Assert.Equal(waiting, Assert.Single(file.Load().Runs.Runs));
+                Assert.Empty(store.PanelDue);
+            }
+        }
+        store.Tick();
+        await store.AutomaticDrain;
+        if (!brief)
+        {
+            Assert.Empty(file.Load().Runs.Runs);
+            Assert.Equal(row.Id, Assert.Single(store.PanelDue).Id);
+            Assert.Null(await Assert.IsAssignableFrom<Task<string?>>(store.Run(row.Id)));
+            Assert.False(fakes.Launches.Last().Request.Automatic);
+        }
+        else Assert.Equal(waiting with { Result = RunRecord.Result.Ran }, Assert.Single(file.Load().Runs.Runs));
+        Assert.Equal(ReminderStatus.Done, store.Reminder(row.Id)!.Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RestoringAChildAfterAnotherCopyPrunedItsLink(bool redo)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var parent = MinuteRepeat(folder, clock, 1);
+        var file = Seed(folder, parent);
+        using var store = new ModelFakes().Store(file, clock, home: folder.Path);
+        store.Start();
+        Assert.True(store.Close([parent.Id], ReminderStatus.Done));
+        var child = Assert.Single(store.Reminders, r => r.Id != parent.Id);
+        if (redo) store.Undo();
+        else Assert.True(store.Delete([child.Id]));
+        using (var second = new ModelFakes().Store(new(file.Path), clock, home: folder.Path)) second.Start();
+        Assert.DoesNotContain(child.Id, file.Load().Runs.Series.Keys);
+        if (redo) store.Redo();
+        else store.Undo();
+        Assert.NotNull(store.Reminder(child.Id));
+        Assert.Equal(parent.Id, file.Load().Runs.Root(child.Id));
+    }
+
+    [Fact]
+    public async Task NoOrderOfActionsRunsAPlannedTimeTwiceInALimitedSeries()
+    {
+        var seeds = int.TryParse(Environment.GetEnvironmentVariable("RUN_ONCE_SEEDS"), out var count) ? count : 80;
+        var first = int.TryParse(Environment.GetEnvironmentVariable("RUN_ONCE_FIRST"), out var start) ? start : 0;
+        for (var seed = first; seed < first + seeds; seed++)
+        {
+            using var folder = new TestFolder();
+            var clock = new Clock();
+            var random = new Random(seed);
+            var minutes = seed % 2 == 0;
+            var period = minutes ? 60 : 3600;
+            long? limit = seed % 5 == 4 ? null : seed % 5 + 1;
+            var row = Row(folder, clock) with
+            {
+                DueAt = clock.Now.Plus(period),
+                Repeating = new(minutes ? new Repeat.Rule.Cron(new Cron("* * * * *")) : Repeat.Every("1h"), Left: limit - 1),
+            };
+            var file = Seed(folder, row);
+            var fakes = new ModelFakes();
+            var spent = new HashSet<DateTimeOffset>();
+            var automatic = new HashSet<(DateTimeOffset, DateTimeOffset)>();
+            var story = new List<string>();
+            var active = new Dictionary<string, (Reminder Row, bool Automatic, TaskCompletionSource<(string?, string)> Answer)>();
+            fakes.OnLaunch = (r, request) =>
+            {
+                request.Confirm?.Invoke();
+                if (request.Automatic)
+                    Assert.DoesNotContain((r.DueAt, r.FireAt), automatic);
+                var answer = new TaskCompletionSource<(string?, string)>();
+                active.Add(r.Id, (r, request.Automatic, answer));
+                story.Add($"{(request.Automatic ? "automatic" : "click")} {r.DueAt:HH:mm:ss}/{r.FireAt:HH:mm:ss}");
+                return answer.Task;
+            };
+            var model = fakes.Store(file, clock, prefs: On(), home: folder.Path);
+            model.Start();
+            string Story() => $"seed {seed}, --times {limit}, {string.Join(", ", story)}";
+            void Keep(Reminder r, bool byItself)
+            {
+                spent.Add(r.DueAt);
+                if (byItself) Assert.True(automatic.Add((r.DueAt, r.FireAt)), Story());
+            }
+            int SpentBefore(Reminder old, DateTimeOffset next) => spent.Concat(active.Values.Select(run => run.Row.DueAt))
+                .Distinct().Count(time => time > old.DueAt && time < next &&
+                    old.Repeating!.Latest(old.DueAt, time, TimeZoneInfo.Utc) == time);
+            void CheckSuccessor(Reminder old, HashSet<string> before)
+            {
+                if (old.Repeating is not { } repeat) return;
+                var next = repeat.Next(old.DueAt, clock.Now, TimeZoneInfo.Utc);
+                var left = next is { } time ? repeat.Left - 1 - SpentBefore(old, time) : null;
+                var added = model.Reminders.Where(r => !before.Contains(r.Id)).ToArray();
+                if (next is null || left < 0) Assert.Empty(added);
+                else
+                {
+                    var child = Assert.Single(added);
+                    Assert.True(child.DueAt == next && child.Repeating == repeat with { Left = left }, Story());
+                }
+            }
+            (DateTimeOffset Due, Repeat? Repeat) ExpectedAfterHandling(Reminder old)
+            {
+                var repeat = old.Repeating!;
+                var due = old.DueAt;
+                var left = repeat.Left;
+                if (old.FireAt <= clock.Now && repeat.Latest(due, clock.Now, TimeZoneInfo.Utc) is { } latest && latest > old.FireAt)
+                {
+                    var passed = spent.Where(time => time > due && time < latest &&
+                        repeat.Latest(due, time, TimeZoneInfo.Utc) == time).Order().ToArray();
+                    if (spent.Contains(due)) left--;
+                    if (!(left < 0))
+                    {
+                        due = left is { } remaining && remaining < passed.Length ? passed[remaining] : latest;
+                        left -= passed.Length;
+                    }
+                }
+                return (due, left < 0 ? null : repeat with { Left = left });
+            }
+
+            void CheckLiveRepeat(string id, (DateTimeOffset Due, Repeat? Repeat) expected)
+            {
+                var r = model.Reminder(id);
+                Assert.True(r?.Status == ReminderStatus.Scheduled && (r.DueAt, r.Repeating) == expected, Story());
+            }
+
+            void CheckTick()
+            {
+                var expected = model.Reminders.Where(r => r.Status == ReminderStatus.Scheduled &&
+                    !model.Launching.Contains(r.Id) && !model.WaitingForTurn(r) && r.Repeating is not null)
+                    .ToDictionary(r => r.Id, ExpectedAfterHandling);
+                model.Tick();
+                foreach (var (id, expectation) in expected) CheckLiveRepeat(id, expectation);
+            }
+
+            try
+            {
+                clock.Now = row.DueAt;
+                CheckTick();
+                for (var step = 0; step < 24; step++)
+                {
+                    var action = random.Next(16);
+                    story.Add(FormattableString.Invariant($"{step}/{action}"));
+                    var next = model.Reminders.Where(r => r.Status == ReminderStatus.Scheduled).MaxBy(r => r.DueAt);
+                    var before = model.Reminders.Select(r => r.Id).ToHashSet();
+                    switch (action)
+                    {
+                        case 0 or 1 or 2:
+                            clock.Now = clock.Now.Plus(period * random.Next(1, 4));
+                            break;
+                        case 3 or 4 or 5:
+                            if (active.Values.LastOrDefault() is { Answer: not null } running)
+                            {
+                                active.Remove(running.Row.Id);
+                                if (action != 5) Keep(running.Row, running.Automatic);
+                                if (action == 5 && next is { Repeating: not null } && next.Id == running.Row.Id &&
+                                    next.DueAt == running.Row.DueAt && next.FireAt == running.Row.FireAt && Store.SameAction(next, running.Row))
+                                {
+                                    var expected = ExpectedAfterHandling(next);
+                                    var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                                    void OnChange() => settled.TrySetResult();
+                                    model.Changed += OnChange;
+                                    try
+                                    {
+                                        running.Answer.SetResult(("Example start failure", ""));
+                                        await settled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                                        CheckLiveRepeat(next.Id, expected);
+                                    }
+                                    finally { model.Changed -= OnChange; }
+                                }
+                                else running.Answer.SetResult((action == 5 ? "Example start failure" : null, ""));
+                                if (action != 5 && next?.Id == running.Row.Id && model.Reminder(next.Id)?.ClosedBy == "launch")
+                                    CheckSuccessor(next, before);
+                            }
+                            break;
+                        case 6:
+                            if (next is not null) _ = model.Run(next.Id);
+                            else if (model.Reminders.LastOrDefault(r => r.CanRunFromHistory) is { } closed)
+                                _ = model.Run(closed.Id, shown: closed, fromHistory: true);
+                            break;
+                        case 7:
+                            if (next is not null && CLI.Run(["done", next.Id], new(file.Path), folder.Env(), clock.Now, calendar: TimeZoneInfo.Utc).Status == 0)
+                            {
+                                model.RefreshForNoticeAction();
+                                CheckSuccessor(next, before);
+                            }
+                            break;
+                        case 8: if (next is not null) model.Close([next.Id], ReminderStatus.Dismissed); break;
+                        case 9:
+                            if (model.Reminders.LastOrDefault(r => r.CanRunFromHistory) is { } closedRow) model.Reopen([closedRow.Id]);
+                            break;
+                        case 10:
+                            if (next is not null && next.FireAt <= clock.Now) model.Snooze([next.Id], clock.Now.Plus(period + 1));
+                            break;
+                        case 11:
+                            if (next?.Repeating is not null && next.FireAt > clock.Now)
+                                model.Save(next.Id, r => r with { DueAt = r.DueAt.Plus(period), Prompt = $"Example {step}" });
+                            break;
+                        case 12: model.Undo(); break;
+                        case 13: model.Redo(); break;
+                        case 14:
+                            foreach (var run in active.Values) Keep(run.Row, run.Automatic);
+                            active.Clear();
+                            model.Dispose();
+                            model = fakes.Store(new(file.Path, lockWait: TimeSpan.Zero), clock, prefs: On(), home: folder.Path);
+                            model.Start();
+                            break;
+                        case 15: if (next is not null) model.Delete([next.Id]); break;
+                    }
+                    CheckTick();
+                }
+            }
+            finally { model.Dispose(); }
+            await Task.Yield();
+        }
+    }
+
 }
