@@ -46,8 +46,8 @@ public sealed class AppShellTests
         Assert.Equal(2, GuidePages.News.Count);
         var page = Assert.Single(GuidePages.News, page => page.Id == "update-notices");
         var history = Assert.Single(GuidePages.News, page => page.Id == "notification-history");
-        Assert.Equal("NEXT", history.Introduced);
-        Assert.Contains(GuidePages.Tour, tour => tour.Id == history.ShowInGuide && tour.Introduced == "NEXT");
+        Assert.Equal("0.8.0", history.Introduced);
+        Assert.Contains(GuidePages.Tour, tour => tour.Id == history.ShowInGuide && tour.Introduced == "0.8.0");
         var tour = Assert.Single(GuidePages.Tour, tour => tour.Id == page.ShowInGuide);
         Assert.Equal("popup-styles", tour.Id);
         Assert.Contains("drag", page.Text, StringComparison.OrdinalIgnoreCase);

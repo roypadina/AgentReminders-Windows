@@ -38,7 +38,7 @@ internal static class GuidePages
         },
         new()
         {
-            Id = "notification-history", Introduced = "NEXT", Title = "See what happened",
+            Id = "notification-history", Introduced = "0.8.0", Title = "See what happened",
             Text = "Open Notification History (Ctrl+H) to see what was shown, snoozed, missed or run. Open a card for the timeline and available actions. Settings › General chooses how many days to keep on this PC.",
             Picture = "Notification History with an open timeline for a dismissed reminder, and the actions Resume Session, Reopen and Copy for Agent.",
             Art = GuidePictures.History,
@@ -73,14 +73,14 @@ internal static class GuidePages
     [
         new()
         {
-            Id = "update-notices", Introduced = "NEXT", Title = "Update choices and movable pop-ups",
+            Id = "update-notices", Introduced = "0.8.0", Title = "Update choices and movable pop-ups",
             Text = "Choose when to hear about updates in Settings › General. A found version always shows in the tray menu. Drag a pop-up to move it.",
             Picture = "The Updates settings with Once a week selected and a new version ready.",
             Art = GuidePictures.UpdateNotices, ShowInGuide = "popup-styles",
         },
         new()
         {
-            Id = "notification-history", Introduced = "NEXT", Title = "Notification history",
+            Id = "notification-history", Introduced = "0.8.0", Title = "Notification history",
             Text = "Notification History (Ctrl+H) shows what happened, even if you missed the pop-up. Search the list, look at just the missed notifications, or resume a session directly from a dismissed reminder.",
             Picture = "Notification History with an open timeline for a dismissed reminder.",
             Art = GuidePictures.History, ShowInGuide = "notification-history",

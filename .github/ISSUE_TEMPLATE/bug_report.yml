@@ -33,6 +33,6 @@ body:
     id: version
     attributes:
       label: Agent Reminders for Windows version and install method
-      placeholder: "0.7.0, built from source"
+      placeholder: "0.8.0, built from source"
     validations:
       required: true
