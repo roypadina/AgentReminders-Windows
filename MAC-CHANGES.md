@@ -31,3 +31,4 @@ Twin compares against `87b107d6d74db0869fed3ecab18ec9e49af64541`. The maintainer
 | Undo and Redo start nothing: an overdue reminder comes back for a click | `3296a4b` | 2027-01-01 | done `d987fbf` |
 | `--times` counts right after an early run: a moved time starts fresh, a time moved back keeps its run | `e2cfdfc` | 2027-01-01 | done `b71195f` |
 | A planned time that had its run stays run after a move, a restart and Undo | `e54d586`, `72ef886` | 2027-01-02 | done `12ae2b1` |
+| A run is remembered through a close, a snooze, a reopen, Undo of Done and a quit; a failed command and a cut-off run count too | `9f71799`, `0a00c78` | 2027-01-02 | done `ed9b445` |
