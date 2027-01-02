@@ -6,16 +6,29 @@ internal sealed partial class Store
 {
     internal Task<string?>? Run(string id, bool startNew = false, Reminder? shown = null, bool fromHistory = false)
     {
-        if (disposed || ChangesOff || launching.Contains(id)) return null;
+        if (disposed) return null;
+        Task<string?>? OffTurn()
+        {
+            var current = Reminder(id);
+            var at = clock.Now;
+            foreach (var turn in automaticQueue.Where(turn => turn.Notice.Id == id &&
+                (current?.Status != ReminderStatus.Scheduled || !SameFire(turn.Notice, current) || current.FireAt > at ||
+                 current.HandlingAt(at.Since(current.FireAt), AllowsAutomaticRuns) != global::AgentReminders.Reminder.Handling.Run ||
+                 WaitsForClick(current))))
+                AbandonTurn(turn);
+            return null;
+        }
+
+        if (ChangesOff || launching.Contains(id)) return OffTurn();
         var shownNotes = shown is null ? Reminder(id)?.Notes : null;
         Now = clock.Now;
-        if (!Load(observe: started)) { Sync(handle: false); return null; }
+        if (!Load(observe: started)) { Sync(handle: false); return OffTurn(); }
         if (File.Denied is { } denied)
         {
             // It would run, and nothing could say so: after a restart it would run again.
             Panels.ShowNote("Nothing Changed", denied + ".", "reminders.json");
             Sync(handle: false);
-            return null;
+            return OffTurn();
         }
         var kind = startNew ? ActionKind.StartNewSession : ActionKind.Run;
         var current = Reminder(id);
@@ -23,77 +36,102 @@ internal sealed partial class Store
             shownNotes is not null && current?.Notes != shownNotes)
         {
             Sync(handle: false);
-            return null;
+            return OffTurn();
         }
         if (current is not { } r || r.Effective.Action == ReminderAction.Remind ||
-            r.Status != ReminderStatus.Scheduled && !(fromHistory && r.CanRunFromHistory)) return null;
+            r.Status != ReminderStatus.Scheduled && !(fromHistory && r.CanRunFromHistory)) return OffTurn();
         if (fromHistory && startNew &&
-            (failures.GetValueOrDefault(id) is not { Error.OffersNewSession: true } fallback || !fallback.Matches(r))) return null;
+            (failures.GetValueOrDefault(id) is not { Error.OffersNewSession: true } fallback || !fallback.Matches(r))) return OffTurn();
         if (WaitingForTurn(r))
         {
-            if (fromHistory) return null;
+            if (fromHistory) return OffTurn();
             Panels.ShowNote("It Runs by Itself", "This reminder will run after the one before it.", "");
-            return null;
+            return OffTurn();
         }
         if (AppMode == Mode.App)
         {
+            var manual = new ManualRun();
             if (!r.NeedsHandling(Now))
             {
                 // Nothing would know of a run that cannot be saved, and it would run again when it comes due.
-                if (!File.CanSave())
+                if (!File.CanSave(file => StageManualRun(file, r, manual), (file, saved) => MarkManualRun(file, manual, saved)))
                 {
                     ShowBusyAction();
                     Sync(handle: false);
-                    return null;
+                    return OffTurn();
                 }
-                return RunByHand(r, startNew, fromHistory);
+                return RunByHand(manual, startNew, fromHistory);
             }
             // A click can reach a due card before a refused handling pass has been retried.
-            if (HandleManualFire(r, shown, kind) is { Status: ReminderStatus.Scheduled } ready &&
+            if (HandleManualFire(r, shown, kind, manual) is { Status: ReminderStatus.Scheduled } ready &&
                 (shown is null || NotificationContent.Matches(shown, ready, kind)))
-                return RunByHand(ready, startNew, fromHistory);
+                return RunByHand(manual, startNew, fromHistory);
             Sync(handle: false);
-            return null;
+            return OffTurn();
         }
         failures[id] = new("The demo never starts a session.");
         Sync(handle: false);
-        return null;
+        return OffTurn();
     }
 
-    private Task<string?>? RunByHand(Reminder r, bool startNew, bool preservePopup)
+    private sealed class ManualRun
     {
-        DropTurns(r.Id);
-        var runID = Guid.NewGuid().ToString("D");
-        var retryingClaim = false;
+        internal Reminder? Notice { get; set; }
+        internal Guid? Entry { get; set; }
+        internal string RunID { get; } = Guid.NewGuid().ToString("D");
+        internal bool RetryingClaim { get; set; }
+    }
+
+    private void StageManualRun(ReminderFile file, Reminder r, ManualRun manual)
+    {
+        foreach (var turn in automaticQueue.Where(turn => turn.Notice.Id == r.Id))
+            file.Runs = EndWaiting(file.Runs, turn.RecordID);
+        file.Runs = file.Runs.Begin(r, RunRecord.Actor.User, RunRecord.Result.Started, clock.Now, out var entry);
+        manual.Notice = r;
+        manual.Entry = entry;
+    }
+
+    private void MarkManualRun(ReminderFile file, ManualRun manual, bool saved)
+    {
+        if (manual.Notice is not { } r) return;
+        if (saved) DropTurns(r.Id, record: false);
+        else if (manual.Entry is { } entry) file.Runs = file.Runs.End(entry, null);
+    }
+
+    private Task<string?>? RunByHand(ManualRun manual, bool startNew, bool preservePopup)
+    {
+        var r = manual.Notice!;
         try
         {
             // Marked on disk before it starts: if the app ends meanwhile, its planned time must not run again by itself.
             // Also without automatic runs: they can be turned on while it runs.
-            var token = ReminderStore.ClaimToken(runID, fromClosed: r.CanRunFromHistory);
+            var token = ReminderStore.ClaimToken(manual.RunID, fromClosed: r.CanRunFromHistory);
             if (File.ClaimPath(r) is { } path && !Files.Claim(path, token))
             {
-                retryingClaim = Files.Read(path, TimeSpan.Zero) is { } before && Started(path, before);
-                if (!retryingClaim) Files.Write(path, token);
+                manual.RetryingClaim = Files.Read(path, TimeSpan.Zero) is { } before && Started(path, before);
+                if (!manual.RetryingClaim) Files.Write(path, token);
             }
         }
         catch (Exception error) when (PreferenceProblem(error))
         {
+            if (manual.Entry is { } entry) File.TryChangeRunRecord(record => record.End(entry, null));
             Panels.ShowNote("Nothing Changed", error.Message);
             Sync(handle: false);
             return null;
         }
-        return RunCore(r, startNew, automatic: null, runID: runID, preservePopup: preservePopup, retryingClaim: retryingClaim);
+        return RunCore(r, startNew, automatic: null, runID: manual.RunID, preservePopup: preservePopup,
+            retryingClaim: manual.RetryingClaim, entry: manual.Entry);
     }
 
-    private Reminder? HandleManualFire(Reminder shown, Reminder? pressed, ActionKind kind)
+    private Reminder? HandleManualFire(Reminder shown, Reminder? pressed, ActionKind kind, ManualRun manual)
     {
         Reminder? handled = null;
-        var saved = Commit(null, list =>
+        var saved = Commit(null, (list, file) =>
         {
             var i = list.FindIndex(r => r.Id == shown.Id && r.DueAt == shown.DueAt && r.FireAt == shown.FireAt);
             if (i < 0)
             {
-                if (pressed is null) global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, other => launching.Contains(other.Id));
+                if (pressed is null) FollowSeries(file, list, Now, other => launching.Contains(other.Id));
                 return;
             }
             var current = list[i];
@@ -109,8 +147,11 @@ internal sealed partial class Store
                 list[i] = current; // saved either way; Run compares it with what was pressed
             }
             handled = list[i];
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, other => launching.Contains(other.Id));
-        }, resync: false, origin: ReminderNotices.Origin.Clock);
+            FollowSeries(file, list, Now, other => launching.Contains(other.Id));
+            if (handled.Status == ReminderStatus.Scheduled && handled.Effective.Action != ReminderAction.Remind &&
+                (pressed is null || NotificationContent.Matches(pressed, handled, kind)))
+                StageManualRun(file, handled, manual);
+        }, resync: false, origin: ReminderNotices.Origin.Clock, finish: (file, wrote) => MarkManualRun(file, manual, wrote));
         if (saved && handled?.Status == ReminderStatus.Expired)
         {
             Panels.EndReminder(shown, EndedBy.Rule, Why.Resolved);
@@ -122,7 +163,7 @@ internal sealed partial class Store
 
     private sealed record RunResult(Reminder Notice, string? Session, DateTimeOffset Start, DateTimeOffset End,
         AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output, string? Warning,
-        bool PreservePopup, bool RetryingClaim)
+        bool PreservePopup, bool RetryingClaim, Guid? Entry, RunRecord.Result? RecordOutcome)
     {
         // A command that started but failed before its fire can still run at that time.
         internal bool CountsForFire => Failure is null || Status is not null && End >= Notice.FireAt;
@@ -131,6 +172,7 @@ internal sealed partial class Store
     private readonly Dictionary<string, Guid> pendingNotes = [];
     private string? heldNews;
     private readonly Dictionary<string, Reminder> running = [];
+    private readonly Dictionary<string, Guid?> activeRunRecords = [];
     private readonly HashSet<(string, DateTimeOffset)> closedRuns = [];
     private readonly HashSet<(string, DateTimeOffset, DateTimeOffset)> ran = []; // the fires that had a run: Undo may bring one back
     private static (string, DateTimeOffset, DateTimeOffset) RunFire(Reminder r) => (r.Id, r.DueAt, r.FireAt);
@@ -162,7 +204,7 @@ internal sealed partial class Store
             : "The result could not be saved. Agent Reminders will try saving it again.";
 
     private async Task<string?> RunCore(Reminder notice, bool startNew, AutomaticClaim? automatic, Action? confirm = null, string? runID = null,
-        bool preservePopup = false, bool retryingClaim = false)
+        bool preservePopup = false, bool retryingClaim = false, Guid? entry = null)
     {
         var id = notice.Id;
         var r = notice.Effective;
@@ -184,14 +226,23 @@ internal sealed partial class Store
         var newSession = r.Action == ReminderAction.New && r.Agent == AgentKind.Claude && settings.Launcher != Launcher.Vscode
             ? Guid.NewGuid().ToString("D") : null;
         var session = r.Action == ReminderAction.Resume ? r.SessionID : newSession;
-        var request = new LaunchRequest(settings, automatic is not null, unavailable, newSession, runID, confirm);
+        var request = new LaunchRequest(settings, automatic is not null, unavailable, newSession, runID, confirm,
+            automatic is null ? null : HandOff);
+        void HandOff()
+        {
+            StartAutomaticRecord(automatic!, notice);
+            activeRunRecords[id] = automatic!.RecordID;
+        }
         string? failure = null, log = null, warning = null;
         LaunchError? planError = null;
         int? status = null;
+        var doubt = false;
+        DateTimeOffset? commandBegan = null;
         var oldFailure = failures.GetValueOrDefault(id);
         failures.Remove(id);
         launching.Add(id);
         running[id] = notice;
+        activeRunRecords[id] = entry;
         if (command) commandRuns.Add(id);
         Sync(handle: false);
         try
@@ -211,8 +262,10 @@ internal sealed partial class Store
                     EndRun(id);
                     return "Agent Reminders is closing.";
                 }
+                request.HandOff?.Invoke();
                 var ran = await commands.Run(plan.Command, plan.Cwd, log, () =>
                 {
+                    commandBegan = clock.Now;
                     if (runID is not null && File.RunsDirectory is { } runs)
                     {
                         try { Files.Claim(AgentRun.StartedPath(runs, runID)); }
@@ -226,7 +279,8 @@ internal sealed partial class Store
             }
             else
             {
-                (failure, _) = await launcher.Launch(r, request);
+                var answer = await launcher.Launch(r, request);
+                (failure, doubt) = (answer.Error, answer.Doubt);
             }
         }
         catch (AutomaticRunDeferred)
@@ -255,8 +309,14 @@ internal sealed partial class Store
                 RecordRunNotice(notice, ReminderNotices.RunStarted(notice, r.Action, automatic is not null, clock.Now), automatic is not null);
         }
 
-        var result = new RunResult(notice, session, start, clock.Now, automatic, status, failure, planError,
-            log is not null && System.IO.File.Exists(log) ? log : null, warning, preservePopup, retryingClaim);
+        var end = clock.Now;
+        // The start callback is evidence even if reading the command's result threw, or the clock went back.
+        var spent = commandBegan is { } began && (automatic is not null || began >= notice.FireAt || end >= notice.FireAt);
+        RunRecord.Result? outcome = failure is null ? RunRecord.Result.Ran : doubt ? RunRecord.Result.Doubt :
+            spent ? RunRecord.Result.Failed : null;
+        var result = new RunResult(notice, session, start, end, automatic, status, failure, planError,
+            log is not null && System.IO.File.Exists(log) ? log : null, warning, preservePopup, retryingClaim,
+            automatic is null ? entry : automatic.RecordID, outcome);
         pendingResults[id] = result;
         if (result.CountsForFire)
         {
@@ -281,6 +341,7 @@ internal sealed partial class Store
     {
         launching.Remove(id);
         running.Remove(id);
+        activeRunRecords.Remove(id);
         commandRuns.Remove(id);
     }
 
@@ -315,7 +376,7 @@ internal sealed partial class Store
 
     private bool SaveRunResult(RunResult result)
     {
-        var (notice, session, start, end, auto, status, failure, error, log, warning, preservePopup, retryingClaim) = result;
+        var (notice, session, start, end, auto, status, failure, error, log, warning, preservePopup, retryingClaim, entry, _) = result;
         var id = notice.Id;
         var automatic = auto is not null;
         var fromClosed = notice.CanRunFromHistory;
@@ -324,8 +385,9 @@ internal sealed partial class Store
         var changedAction = false;
         var push = false;
         ValueList<(string Id, Reminder.AgentMark Mark)> marks = [];
-        if (!Commit(null, list =>
+        if (!Commit(null, (list, file) =>
         {
+            if (entry is { } run) file.Runs = file.Runs.End(run, result.RecordOutcome);
             var i = list.FindIndex(r => r.Id == id);
             if (i < 0) return;
             var current = list[i];
@@ -376,7 +438,7 @@ internal sealed partial class Store
             list[i] = outcome = after;
             marks = global::AgentReminders.Reminder.AgentMarks(Reminders, [after], clock.Now);
             if (status is not null || failure is null)
-                global::AgentReminders.Reminder.FollowSeries(list, end, Calendar, r => r.Id != id);
+                FollowSeries(file, list, end, r => r.Id != id);
         }, resync: false, origin: fromClosed ? ReminderNotices.Origin.Clock : ReminderNotices.Origin.App)) return false;
 
         pendingResults.Remove(id);

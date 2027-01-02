@@ -8,7 +8,7 @@ internal sealed class AppLauncher(ILauncher terminal, string runsDir, string hom
 
     public bool IsInstalled(Launcher launcher) => terminal.IsInstalled(launcher);
 
-    public async Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request)
+    public async Task<LaunchOutcome> Launch(Reminder r, LaunchRequest request)
     {
         LaunchPlan plan;
         try
@@ -24,6 +24,7 @@ internal sealed class AppLauncher(ILauncher terminal, string runsDir, string hom
             });
         }
         finally { request.Confirm?.Invoke(); }
+        request.HandOff?.Invoke();
         return await terminal.Launch(plan);
     }
 

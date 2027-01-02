@@ -584,7 +584,9 @@ internal static partial class CLI
             var rows = file.Reminders.ToList();
             try { rows[i] = operation(rows[i]); }
             catch (Reminder.Refusal e) { throw new Failure($"{rows[i].Id}: {e.Message}"); }
-            Reminder.FollowSeries(rows, now, calendar);
+            Dictionary<string, string> successors = [];
+            Reminder.FollowSeries(rows, now, calendar, successors: successors);
+            foreach (var (child, parent) in successors) file.Runs = file.Runs.Follow(child, parent);
             file.Reminders = rows.ToValueList();
             return rows[i];
         });

@@ -38,7 +38,7 @@ internal sealed partial class Store : IDisposable
     private readonly HashSet<string> skippedAutomatic = [];
     private readonly Dictionary<string, LaunchFailure> failures = [];
     private FolderWatch? watch;
-    private bool started, disposed, draining, syncing, busyMutation;
+    private bool started, disposed, draining, syncing, busyMutation, recoveredRunRecord;
     private int busyMisses;
     private string? shownFailure, shownPreferenceFailure;
     private JsonObject preferences = [];
@@ -219,8 +219,11 @@ internal sealed partial class Store : IDisposable
         started = true;
         StartHistory();
         if (File.Path is { } path && SynchronizationContext.Current is not null)
+        {
+            var runRecordName = Path.GetFileName(File.RunRecordPath)!;
             watch = new FolderWatch(Path.GetDirectoryName(path)!, Tick,
-                historyPath is null ? ["runs"] : ["runs", "notices.jsonl", "notices.broken.jsonl"]);
+                historyPath is null ? ["runs", runRecordName] : ["runs", runRecordName, "notices.jsonl", "notices.broken.jsonl"]);
+        }
         timers.Tick(TimeSpan.FromSeconds(30), Tick);
         Tick();
     }
@@ -242,7 +245,11 @@ internal sealed partial class Store : IDisposable
         Now = clock.Now;
         if (started) TrimHistory();
         var loaded = Load(observe: started);
-        if (loaded) RetryRunResults();
+        if (loaded)
+        {
+            FlushAbandonedTurns();
+            RetryRunResults();
+        }
         if (loaded && AppMode == Mode.App && Now.Since(lastPrune) > 86_400 &&
             (Reminders.All(r => r.Status == ReminderStatus.Scheduled || Now.Since(r.ClosedAt ?? Now) <= global::AgentReminders.Reminder.KeepClosed)
              || Change(null, list => global::AgentReminders.Reminder.Prune(list, Now), resync: false)))
@@ -269,7 +276,7 @@ internal sealed partial class Store : IDisposable
     private bool Load(bool observe = false)
     {
         if (ChangesOff) return false;
-        var loaded = File.Load();
+        var loaded = File.Load(started && AppMode == Mode.App && !recoveredRunRecord ? RecoverRunRecord : null);
         if (!CheckFile()) return false;
         var old = Reminders;
         Reminders = loaded.Reminders;
@@ -289,6 +296,13 @@ internal sealed partial class Store : IDisposable
             }
         }
         return true;
+    }
+
+    private void RecoverRunRecord(ReminderFile file)
+    {
+        var own = automaticQueue.Select(run => run.RecordID).Concat(activeRunRecords.Values).OfType<Guid>().ToHashSet();
+        file.Runs = file.Runs.CutOff(own).Prune(file.Reminders, Now);
+        recoveredRunRecord = true;
     }
 
     private bool CheckFile(bool mutation = false)
@@ -318,15 +332,27 @@ internal sealed partial class Store : IDisposable
     internal bool Change(string? undo, Action<List<Reminder>> body, bool resync = true)
     {
         Dictionary<string, string>? successors = undo is null ? null : [];
-        return Commit(undo, list =>
+        return Commit(undo, (list, file) =>
         {
             body(list);
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id), successors);
+            FollowSeries(file, list, Now, r => launching.Contains(r.Id), successors);
         }, resync, successors);
     }
 
     private bool Commit(string? undo, Action<List<Reminder>> body, bool resync, Dictionary<string, string>? successors = null,
-        ReminderNotices.Origin origin = ReminderNotices.Origin.App)
+        ReminderNotices.Origin origin = ReminderNotices.Origin.App) =>
+        Commit(undo, (list, _) => body(list), resync, successors, origin);
+
+    private void FollowSeries(ReminderFile file, List<Reminder> list, DateTimeOffset at, Func<Reminder, bool> exclude,
+        Dictionary<string, string>? successors = null)
+    {
+        successors ??= [];
+        global::AgentReminders.Reminder.FollowSeries(list, at, Calendar, exclude, successors);
+        foreach (var (child, parent) in successors) file.Runs = file.Runs.Follow(child, parent);
+    }
+
+    private bool Commit(string? undo, Action<List<Reminder>, ReminderFile> body, bool resync, Dictionary<string, string>? successors = null,
+        ReminderNotices.Origin origin = ReminderNotices.Origin.App, Action<ReminderFile, bool>? finish = null)
     {
         if (ChangesOff) return false;
         Now = clock.Now;
@@ -339,13 +365,13 @@ internal sealed partial class Store : IDisposable
             // A move can clear a completed fire's marker, including the first move after a restart.
             foreach (var r in before)
                 if (r.Status == ReminderStatus.Scheduled && r.LastRunFor == r.FireAt) ran.Add(RunFire(r));
-            body(list);
+            body(list, file);
             // The user's edit is undoable. Remembering a completed run is part of saving it.
             if (undo is not null) records = global::AgentReminders.Reminder.Changes(before, list);
             MarkKnownRuns(list);
             file.Reminders = list.ToValueList();
             return file.Reminders;
-        });
+        }, finish: finish);
         if (!CheckFile(mutation: true) || saved is null)
         {
             if (resync) Sync(handle: false);
@@ -430,7 +456,7 @@ internal sealed partial class Store : IDisposable
                 Sync(handle: false);
                 return;
             }
-            ranAlready.ForEach(DropTurns);
+            ranAlready.ForEach(id => DropTurns(id));
             if (opposite is { Count: > 0 })
             {
                 Task<IReadOnlyList<NoticeEntry>>? removed = null;
@@ -587,6 +613,16 @@ internal sealed partial class Store : IDisposable
     public void Dispose()
     {
         disposed = true;
+        FlushAbandonedTurns();
+        if (commandRuns.Count != 0)
+            File.TryChangeRunRecord(record =>
+            {
+                foreach (var id in commandRuns)
+                    if (activeRunRecords.GetValueOrDefault(id) is { } entry &&
+                        record.Runs.Any(run => run.Id == entry && run.Result == RunRecord.Result.Started))
+                        record = record.End(entry, RunRecord.Result.Unknown);
+                return record;
+            });
         if (started && AppMode == Mode.App) RemoveOrphanClaims();
         watch?.Dispose();
         timers.Tick(TimeSpan.FromSeconds(30), null);

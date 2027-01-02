@@ -444,7 +444,11 @@ public sealed class MainWindowsTests
     {
         internal TaskCompletionSource<(string?, string)> Finish { get; } = new();
         public bool IsInstalled(Launcher launcher) => true;
-        public Task<(string? Error, string Note)> Launch(Reminder reminder, LaunchRequest request) => Finish.Task;
+        public async Task<LaunchOutcome> Launch(Reminder reminder, LaunchRequest request)
+        {
+            var (error, note) = await Finish.Task;
+            return new(error, note);
+        }
     }
 
     [Fact]

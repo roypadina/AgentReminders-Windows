@@ -8,7 +8,12 @@ namespace AgentReminders;
 internal interface ILauncher
 {
     bool IsInstalled(Launcher launcher);
-    Task<(string? Error, string Note)> Launch(LaunchPlan plan);
+    Task<LaunchOutcome> Launch(LaunchPlan plan);
+}
+
+internal readonly record struct LaunchOutcome(string? Error, string Note = "", bool Doubt = false)
+{
+    internal void Deconstruct(out string? error, out string note) => (error, note) = (Error, Note);
 }
 
 /// <summary>Writes the run before opening a window. Only agent-run can confirm the agent started.</summary>
@@ -29,15 +34,16 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         _ => false,
     };
 
-    public Task<(string? Error, string Note)> Launch(LaunchPlan plan) => Task.Run(async () =>
+    public Task<LaunchOutcome> Launch(LaunchPlan plan) => Task.Run(async () =>
     {
-        var error = await Open(plan);
-        return (error, error is null && plan.Focus == OpenFocus.Keep && plan.Launcher == Launcher.Powershell ? " (not shown)" : "");
+        var outcome = await Open(plan);
+        return outcome.Error is null && plan.Focus == OpenFocus.Keep && plan.Launcher == Launcher.Powershell
+            ? outcome with { Note = " (not shown)" } : outcome;
     });
 
-    private async Task<string?> Open(LaunchPlan plan)
+    private async Task<LaunchOutcome> Open(LaunchPlan plan)
     {
-        if (AgentRun.Flaw(plan, plan.RunID, runsDir) is { } flaw) return $"Couldn't write the run files: {flaw}";
+        if (AgentRun.Flaw(plan, plan.RunID, runsDir) is { } flaw) return new($"Couldn't write the run files: {flaw}");
         var env = new Dictionary<string, string>(UserEnvironment(), StringComparer.OrdinalIgnoreCase);
         ValueList<string> line;
         try
@@ -45,7 +51,7 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             line = Line(plan, env);
             if (plan.Launcher != Launcher.Vscode) _ = plan.Line(plan.PromptText);
         }
-        catch (Exception e) when (e is LaunchError or IOException or UnauthorizedAccessException or ArgumentException) { return e.Message; }
+        catch (Exception e) when (e is LaunchError or IOException or UnauthorizedAccessException or ArgumentException) { return new(e.Message); }
 
         try
         {
@@ -54,9 +60,9 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             // Publish the record last. An incomplete run is never started, even if a window is already open.
             if (!Files.Claim(plan.PromptPath, Encoding.UTF8.GetBytes(plan.PromptText))
                 || !Files.Claim(AgentRun.RecordPath(runsDir, plan.RunID), Json.Bytes(plan.ToJson(), JsonStyle.Pretties)))
-                return "Couldn't write the run files: this run was launched already";
+                return new("Couldn't write the run files: this run was launched already");
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"Couldn't write the run files: {e.Message}"; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new($"Couldn't write the run files: {e.Message}"); }
 
         try
         {
@@ -65,12 +71,12 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
                 // The extension owns this session and does not run agent-run. The link fills in the prompt without submitting it.
                 using var folder = Process.Start(StartedProgram.Info(line, runsDir, env))!;
                 await Task.Delay(StartupWindow);
-                if (folder.HasExited && folder.ExitCode != 0) return $"VS Code could not open the folder (status {folder.ExitCode})";
+                if (folder.HasExited && folder.ExitCode != 0) return new($"VS Code could not open the folder (status {folder.ExitCode})");
                 using var link = Process.Start(StartedProgram.Info([line[0], "--open-url",
                     LaunchPlanner.VscodeLink(plan.SessionID, plan.PromptText, plan.PromptPath)], runsDir, env))!;
                 try { await link.WaitForExitAsync().WaitAsync(StartupWindow); }
-                catch (TimeoutException) { return null; }
-                return link.ExitCode != 0 ? $"VS Code could not open the session (status {link.ExitCode})" : null;
+                catch (TimeoutException) { return new(null); }
+                return new(link.ExitCode != 0 ? $"VS Code could not open the session (status {link.ExitCode})" : null);
             }
 
             // Only the terminal's own CLI lookup needs these. AgentRun never passes them to the agent or shell.
@@ -85,11 +91,11 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         {
             try { Files.Claim(AgentRun.ClaimedPath(runsDir, plan.RunID)); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            return $"Couldn't start the launcher: {e.Message}";
+            return new($"Couldn't start the launcher: {e.Message}");
         }
     }
 
-    private async Task<string?> Follow(string id, StartedProgram starter)
+    private async Task<LaunchOutcome> Follow(string id, StartedProgram starter)
     {
         var started = AgentRun.StartedPath(runsDir, id);
         var claimed = AgentRun.ClaimedPath(runsDir, id);
@@ -101,7 +107,7 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             {
                 // The agent may have written .started while we were reading .exit.
                 if (File.Exists(started)) break;
-                return StartError(id, beforeStart.Status);
+                return new(StartError(id, beforeStart.Status));
             }
             var failed = starter.Wait(TimeSpan.Zero) && starter.ExitCode != 0;
             if (failed || clock.Elapsed >= Limit)
@@ -111,20 +117,20 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
                 if (Exit(id) is { } afterLock)
                 {
                     if (File.Exists(started)) break;
-                    return StartError(id, afterLock.Status);
+                    return new(StartError(id, afterLock.Status));
                 }
                 if (starting is null)
                 {
                     // agent-run is already starting the agent. Wait for its answer before inviting a second launch.
                     heldSince ??= clock.Elapsed;
                     if (clock.Elapsed - heldSince >= Limit)
-                        return "The agent has not confirmed that it started. Check the terminal before trying again.";
+                        return new("The agent has not confirmed that it started. Check the terminal before trying again.", Doubt: true);
                 }
                 else
                 {
                     Files.Claim(claimed);  // Blocks a terminal that has not yet reached agent-run.
-                    if (failed) return $"The launcher exited with status {starter.ExitCode} before the agent started";
-                    return $"The agent did not start within {Limit.TotalSeconds:0} seconds. Check the terminal and try again.";
+                    if (failed) return new($"The launcher exited with status {starter.ExitCode} before the agent started");
+                    return new($"The agent did not start within {Limit.TotalSeconds:0} seconds. Check the terminal and try again.");
                 }
             }
             await Task.Delay(50);
@@ -135,11 +141,11 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
         {
             if (Exit(id) is { } exit)
             {
-                if (exit.Status == 0 || exit.Seconds >= StartupWindow.TotalSeconds) return null;
-                return await Words(id) is { Length: > 0 } words ? $"The agent ended at once (status {exit.Status}): {words}"
-                    : $"The agent exited with status {exit.Status}. Check the terminal for details.";
+                if (exit.Status == 0 || exit.Seconds >= StartupWindow.TotalSeconds) return new(null);
+                return new(await Words(id) is { Length: > 0 } words ? $"The agent ended at once (status {exit.Status}): {words}"
+                    : $"The agent exited with status {exit.Status}. Check the terminal for details.");
             }
-            if (clock.Elapsed >= StartupWindow) return null;
+            if (clock.Elapsed >= StartupWindow) return new(null);
             await Task.Delay(50);
         }
     }

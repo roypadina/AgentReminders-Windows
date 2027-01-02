@@ -20,7 +20,7 @@ internal sealed partial class Store
         var wanted = ids.ToHashSet(StringComparer.Ordinal);
         var changed = new List<Reminder>();
         var successors = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!Commit(undo, list =>
+        if (!Commit(undo, (list, file) =>
         {
             // The file may have changed again after the UI checked the click.
             if (shown is not null && shown.Any(r => !NotificationContent.Matches(r, list.Find(next => next.Id == r.Id), kind)))
@@ -39,7 +39,7 @@ internal sealed partial class Store
                 }
                 catch (global::AgentReminders.Reminder.Refusal) { }
             }
-            global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, r => launching.Contains(r.Id), successors);
+            FollowSeries(file, list, Now, r => launching.Contains(r.Id), successors);
         }, resync: false, successors))
         {
             ShowBusyAction();

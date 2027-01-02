@@ -558,6 +558,7 @@ internal sealed record ReminderFile
     internal const int CurrentVersion = 1;
     internal long Version { get; set; } = CurrentVersion;
     internal ValueList<Reminder> Reminders { get; set; }
+    internal RunRecord Runs { get; set; } = new();
 
     internal ReminderFile(ValueList<Reminder>? reminders = null) => Reminders = reminders ?? [];
     internal sealed class TooNew(long version) : Exception

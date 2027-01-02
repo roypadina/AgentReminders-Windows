@@ -12,6 +12,7 @@ internal sealed class ReminderStore
     private readonly bool repair;
     private readonly TimeSpan? lockWait;
     private ReminderFile last = new();
+    private bool loggedRunRecordProblem;
     internal string? Path { get; }
     internal string? Failure { get; private set; }
     internal string? Busy { get; private set; }
@@ -31,6 +32,9 @@ internal sealed class ReminderStore
     }
 
     private string? Folder => System.IO.Path.GetDirectoryName(Path);
+    internal string? RunRecordPath => Folder is { } folder
+        ? System.IO.Path.Combine(folder, System.IO.Path.GetFileNameWithoutExtension(Path) + "-runs.json") : null;
+
     internal string? RunsDirectory => Folder is { } folder ? System.IO.Path.Combine(folder, "runs") : null;
 
     internal string? ClaimPath(Reminder r) => RunsDirectory is { } folder &&
@@ -71,18 +75,30 @@ internal sealed class ReminderStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return true; }
     }
 
-    internal ReminderFile Load()
+    internal ReminderFile Load(Action<ReminderFile>? underLock = null)
     {
         lock (gate)
         {
             Busy = null;
-            if (Path is null) return last with { };
+            if (Path is null)
+            {
+                var memory = last with { };
+                underLock?.Invoke(memory);
+                last = memory;
+                return last with { };
+            }
             var started = Stopwatch.GetTimestamp();
             using var held = TakeLock();
             // Every save replaces the whole file, so reading needs no lock when there is no right to take it.
             if (held is null && Denied is null) return last with { };
             if (Read(Path, repair && held is not null, started) is { } file)
             {
+                if (held is not null && ReadRunRecord() is { } previous)
+                {
+                    file.Runs = previous;
+                    underLock?.Invoke(file);
+                    file.Runs = SaveRunRecord(previous, file.Runs) ?? previous;
+                }
                 last = file;
                 return last with { };
             }
@@ -92,7 +108,7 @@ internal sealed class ReminderStore
 
     /// <summary>A throwing callback saves nothing. On lock failure the callback is never called.
     /// Check Failure and Busy before acting on the result.</summary>
-    internal T? Mutate<T>(Func<ReminderFile, T> body)
+    internal T? Mutate<T>(Func<ReminderFile, T> body, bool forceWrite = false, Action<ReminderFile, bool>? finish = null)
     {
         lock (gate)
         {
@@ -101,6 +117,7 @@ internal sealed class ReminderStore
             {
                 var copy = last with { };
                 var result = body(copy);
+                finish?.Invoke(copy, true);
                 last = copy with { };
                 return result;
             }
@@ -113,10 +130,25 @@ internal sealed class ReminderStore
                 return default;
             }
             if (Read(Path, repair, started) is not { } loaded) return default;
+            // Give the old file the same sharing-violation wait budget as before.
+            var recordRead = Stopwatch.GetTimestamp();
+            var previousRuns = ReadRunRecord();
+            started += Stopwatch.GetTimestamp() - recordRead;
+            if (previousRuns is not null) loaded.Runs = previousRuns;
             last = loaded;
             var file = loaded with { };
             var value = body(file);
-            if (file != loaded && Write(file, Path, started)) last = file with { };
+            var stagedRuns = file.Runs;
+            var recordWrite = Stopwatch.GetTimestamp();
+            var writtenRuns = SaveRunRecord(previousRuns, stagedRuns);
+            started += Stopwatch.GetTimestamp() - recordWrite;
+            var saved = !forceWrite && file.Version == loaded.Version && file.Reminders == loaded.Reminders || Write(file, Path, started);
+            if (finish is not null)
+            {
+                finish(file, saved);
+                if (file.Runs != stagedRuns) writtenRuns = SaveRunRecord(writtenRuns, file.Runs);
+            }
+            if (saved) last = file with { Runs = writtenRuns ?? loaded.Runs };
             return value;
         }
     }
@@ -124,18 +156,80 @@ internal sealed class ReminderStore
     internal void Mutate(Action<ReminderFile> body) => Mutate(file => { body(file); return true; });
 
     /// <summary>Saves the file as it is: the only sure answer to whether a change could be saved now.</summary>
-    internal bool CanSave()
+    internal bool CanSave(Action<ReminderFile> stage, Action<ReminderFile, bool> finish)
     {
-        lock (gate)
+        var saved = false;
+        Mutate(file => { stage(file); return true; }, forceWrite: true, finish: (file, wrote) =>
         {
-            Busy = null;
-            if (Path is null) return true;
-            var started = Stopwatch.GetTimestamp();
-            using var held = TakeLock();
-            if (held is not null) return Read(Path, repair, started) is { } file && Write(file, Path, started);
-            Busy ??= Denied;
-            return false;
+            saved = wrote;
+            finish(file, wrote);
+        });
+        return saved;
+    }
+
+    // Shadow-only writes never wait on the shared lock or change the status of the reminders store.
+    internal bool TryChangeRunRecord(Func<RunRecord, RunRecord> change)
+    {
+        if (!gate.TryEnter()) return false;
+        try
+        {
+            if (Path is null)
+            {
+                last = last with { Runs = change(last.Runs) };
+                return true;
+            }
+            try
+            {
+                using var held = Files.TryLock(System.IO.Path.Combine(Folder!, "reminders.lock"), TimeSpan.Zero);
+                if (held is null) return false;
+                if (ReadRunRecord() is { } runs) SaveRunRecord(runs, change(runs));
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                return false;
+            }
         }
+        finally { gate.Exit(); }
+    }
+
+    private RunRecord? ReadRunRecord()
+    {
+        try
+        {
+            var path = RunRecordPath!;
+            AppHome.Guard(path);
+            if (Files.Read(path, TimeSpan.Zero) is { } data) return RunRecord.FromJson(Json.Parse(data));
+            if (new FileInfo(path).LinkTarget is not null) throw new IOException("the run record link cannot be read");
+            return new();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecodeException or InvalidOperationException)
+        {
+            LogRunRecordProblem("read", e);
+            return null; // Leave an unreadable or foreign file for its owner.
+        }
+    }
+
+    private RunRecord? SaveRunRecord(RunRecord? previous, RunRecord next)
+    {
+        if (previous is null || previous == next) return previous;
+        try
+        {
+            Files.Write(RunRecordPath!, Json.Bytes(next.ToJson(), JsonStyle.Pretties), TimeSpan.Zero);
+            return next;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            LogRunRecordProblem("write", e);
+            return previous;
+        }
+    }
+
+    private void LogRunRecordProblem(string operation, Exception error)
+    {
+        if (loggedRunRecordProblem) return;
+        loggedRunRecordProblem = true;
+        Trace.TraceWarning($"Could not {operation} the run record ({error.GetType().Name}).");
     }
 
     private string DeniedText => $"access denied: this program may not write to {Folder}; nothing was changed";

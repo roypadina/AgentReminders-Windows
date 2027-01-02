@@ -46,6 +46,17 @@ public sealed class TerminalLauncherTests : IDisposable
         Assert.Null((await pending).Error);
     }
 
+    [Fact]
+    public async Task AClaimInProgressWithoutAnAnswerIsInDoubt()
+    {
+        var plan = Plan(Launcher.Powershell);
+        using var starting = Files.Lock(AgentRun.LockPath(Runs, plan.RunID), TimeSpan.Zero);
+        var answer = await Terminal(timeout: 200).Launch(plan);
+        Assert.Contains("has not confirmed that it started", answer.Error);
+        Assert.True(answer.Doubt);
+        Assert.False(File.Exists(AgentRun.ClaimedPath(Runs, plan.RunID)));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

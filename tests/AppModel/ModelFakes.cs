@@ -15,14 +15,29 @@ internal sealed class ModelFakes : IAppLauncher, ICommandRunner, IPhone, IWindow
     internal Action? NextFire { get; private set; }
     internal Action? OnTick { get; private set; }
     internal Func<Reminder, LaunchRequest, Task<(string? Error, string Note)>>? OnLaunch { get; set; }
+    internal bool LaunchInDoubt { get; set; }
     internal Func<string, string, string, Task<(int Status, bool TimedOut)>>? OnCommand { get; set; }
     internal HashSet<Launcher> Installed { get; } = [Launcher.Powershell];
 
     public bool IsInstalled(Launcher launcher) => Installed.Contains(launcher);
-    public Task<(string? Error, string Note)> Launch(Reminder r, LaunchRequest request)
+    public async Task<LaunchOutcome> Launch(Reminder r, LaunchRequest request)
     {
         Launches.Add((r, request));
-        return OnLaunch?.Invoke(r, request) ?? Task.FromResult<(string?, string)>((null, ""));
+        var handedOff = false;
+        void HandOff()
+        {
+            if (handedOff) return;
+            handedOff = true;
+            request.HandOff?.Invoke();
+        }
+        var pending = OnLaunch?.Invoke(r, request with { Confirm = request.Confirm is null ? null : () =>
+        {
+            request.Confirm();
+            HandOff();
+        } });
+        if (pending?.IsFaulted != true) HandOff();
+        var (error, note) = pending is null ? (null, "") : await pending;
+        return new(error, note, LaunchInDoubt);
     }
     public async Task<CommandResult> Run(string command, string cwd, string log, Action? started = null)
     {

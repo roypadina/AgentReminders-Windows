@@ -13,10 +13,10 @@ public sealed class AppLauncherTests : IDisposable
         internal List<LaunchPlan> Plans { get; } = [];
         internal bool Installed { get; init; } = true;
         public bool IsInstalled(Launcher launcher) => Installed;
-        public Task<(string? Error, string Note)> Launch(LaunchPlan plan)
+        public Task<LaunchOutcome> Launch(LaunchPlan plan)
         {
             Plans.Add(plan);
-            return Task.FromResult<(string?, string)>((null, ""));
+            return Task.FromResult(new LaunchOutcome(null));
         }
     }
 

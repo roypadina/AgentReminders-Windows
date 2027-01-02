@@ -9,11 +9,21 @@ internal sealed partial class Store
     {
         internal Reminder Notice { get; set; } = notice;
         internal string RunID { get; } = runID;
+        internal Guid? RecordID { get; set; }
     }
     private readonly Queue<AutomaticClaim> automaticQueue = new();
     private readonly Dictionary<string, Reminder> interrupted = [];
     private readonly HashSet<(string Id, DateTimeOffset DueAt)> startedInterruptions = [];
     private readonly HashSet<string> spentClaims = [];
+    private readonly HashSet<Guid> abandonedTurns = [];
+
+    internal IEnumerable<Reminder> QueuedTurns(string id) => automaticQueue.Where(run => run.Notice.Id == id).Select(run => run.Notice);
+
+    // For the comparison in push one, handledAt alone may only mean a panel was shown.
+    internal bool LegacyBlocks(Reminder r) => r.LastRunFor == r.FireAt || ran.Contains(RunFire(r)) ||
+        interrupted.TryGetValue(r.Id, out var old) && old.DueAt == r.DueAt ||
+        File.ClaimPath(r) is { } claim && !spentClaims.Contains(claim) &&
+        (System.IO.File.Exists(claim) || HasStartedClaim(r));
 
     internal bool RunningAutomatically(string id) => Reminder(id) is { } r && WaitingForTurn(r);
     internal bool WaitingForTurn(Reminder r) => r.Status == ReminderStatus.Scheduled &&
@@ -164,10 +174,11 @@ internal sealed partial class Store
         (ValueList<string> Runs, ValueList<string> Skipped) plan = ([], []);
         Reminder[] pending = [];
         List<AutomaticClaim> claimed = [];
+        RunRecord? beforeClaims = null;
         var saved = false;
         try
         {
-            saved = Commit(null, list =>
+            saved = Commit(null, (list, file) =>
             {
                 if (readable && !ReadPreferences(TimeSpan.Zero)) return;
                 Now = clock.Now;
@@ -196,6 +207,7 @@ internal sealed partial class Store
                     if (r.RanTimes.Count != 0 && pending.Any(old => old.Id == r.Id && old.DueAt < r.DueAt))
                         list[i] = r with { RanTimes = r.RanTimes.RemoveAll(time => time <= at) };
                 }
+                beforeClaims = file.Runs;
                 foreach (var id in plan.Runs)
                 {
                     var r = list.First(r => r.Id == id);
@@ -203,10 +215,15 @@ internal sealed partial class Store
                     var run = new AutomaticClaim(r, Guid.NewGuid().ToString("D"));
                     // Claim before saving handledAt so a crash leaves this fire for a click.
                     if (!TakeClaim(r, run.RunID)) continue; // A claim is stronger evidence than an unhandled record.
+                    file.Runs = file.Runs.Begin(r, RunRecord.Actor.App, RunRecord.Result.Waiting, at, out var entry);
+                    run.RecordID = entry;
                     claimed.Add(run);
                 }
-                global::AgentReminders.Reminder.FollowSeries(list, at, Calendar, r => launching.Contains(r.Id));
-            }, resync: false, origin: ReminderNotices.Origin.Clock);
+                FollowSeries(file, list, at, r => launching.Contains(r.Id));
+            }, resync: false, origin: ReminderNotices.Origin.Clock, finish: (file, wrote) =>
+            {
+                if (!wrote && beforeClaims is not null) file.Runs = beforeClaims;
+            });
         }
         catch (Exception error) when (PreferenceProblem(error))
         {
@@ -297,18 +314,59 @@ internal sealed partial class Store
 
     private void LeaveQueue(AutomaticClaim run)
     {
-        if (automaticQueue.TryPeek(out var head) && head == run) automaticQueue.Dequeue();
+        if (automaticQueue.TryPeek(out var head) && head == run)
+        {
+            automaticQueue.Dequeue();
+            if (!pendingResults.ContainsKey(run.Notice.Id)) AbandonTurn(run); // else its result settles the entry
+        }
     }
 
     /// <summary>The user runs or reopens it: its old turn must not come back, also not by Undo. A turn that runs now stays.</summary>
-    private void DropTurns(string id)
+    private void DropTurns(string id, bool record = true)
     {
         if (launching.Contains(id)) return;
         var all = automaticQueue.ToArray();
         automaticQueue.Clear();
         foreach (var run in all)
-            if (run.Notice.Id == id) ReleaseClaim(run.Notice);
+            if (run.Notice.Id == id)
+            {
+                ReleaseClaim(run.Notice);
+                if (run.RecordID is { } entry) abandonedTurns.Add(entry);
+            }
             else automaticQueue.Enqueue(run);
+        if (record) FlushAbandonedTurns();
+    }
+
+    private static RunRecord EndWaiting(RunRecord record, Guid? id) =>
+        id is { } entry && record.Runs.Any(run => run.Id == entry && run.Result == RunRecord.Result.Waiting)
+            ? record.End(entry, null) : record;
+
+    private void AbandonTurn(AutomaticClaim run)
+    {
+        if (run.RecordID is { } id) abandonedTurns.Add(id);
+        FlushAbandonedTurns();
+    }
+
+    private void FlushAbandonedTurns()
+    {
+        if (abandonedTurns.Count != 0 && File.TryChangeRunRecord(record =>
+        {
+            foreach (var id in abandonedTurns) record = EndWaiting(record, id);
+            return record;
+        })) abandonedTurns.Clear();
+    }
+
+    private void StartAutomaticRecord(AutomaticClaim queued, Reminder ready)
+    {
+        File.TryChangeRunRecord(record =>
+        {
+            if (queued.RecordID is { } id && record.Runs.Any(run => run.Id == id))
+                return record.End(id, RunRecord.Result.Started);
+            // The shadow could not save the queue entry, or a click took it out while the old turn was off.
+            record = record.Begin(ready, RunRecord.Actor.App, RunRecord.Result.Started, clock.Now, out var started);
+            queued.RecordID = started;
+            return record;
+        });
     }
 
     // True means the head was decided and can leave the queue. A busy file leaves it in place.
@@ -317,7 +375,26 @@ internal sealed partial class Store
         ready = yielded = null;
         Reminder? launch = null, panel = null, replacement = null;
         var defer = false;
-        var saved = Commit(null, list =>
+        Guid? replacementID = null;
+        RunRecord? beforeDecision = null;
+        var saved = Commit(null, (list, file) =>
+        {
+            beforeDecision = file.Runs;
+            Decide(list, file);
+            if (defer) return;
+            if (launch is null) file.Runs = EndWaiting(file.Runs, queued.RecordID);
+            if (replacement is not null)
+            {
+                if (queued.RecordID is { } old) file.Runs = file.Runs.End(old, null);
+                file.Runs = file.Runs.Begin(replacement, RunRecord.Actor.App, RunRecord.Result.Waiting, Now, out var entry);
+                replacementID = entry;
+            }
+        }, resync: false, finish: (file, wrote) =>
+        {
+            if (!wrote && beforeDecision is not null) file.Runs = beforeDecision;
+        });
+
+        void Decide(List<Reminder> list, ReminderFile file)
         {
             if (!ReadPreferences(TimeSpan.Zero)) { defer = true; return; }
             Now = clock.Now;
@@ -358,8 +435,8 @@ internal sealed partial class Store
             else panel = r;
             list[i] = r;
             if (r.Status == ReminderStatus.Expired)
-                global::AgentReminders.Reminder.FollowSeries(list, Now, Calendar, other => other.Id != r.Id);
-        }, resync: false);
+                FollowSeries(file, list, Now, other => other.Id != r.Id);
+        }
         if (!saved || defer)
         {
             if (replacement is not null) ReleaseClaim(replacement);
@@ -369,6 +446,7 @@ internal sealed partial class Store
         {
             ReleaseClaim(queued.Notice);
             queued.Notice = launch;
+            queued.RecordID = replacementID;
         }
         ready = launch;
         yielded = panel;

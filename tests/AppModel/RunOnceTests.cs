@@ -444,6 +444,10 @@ public sealed class RunOnceTests
         await after.AutomaticDrain;
         Assert.Equal(2, fake.Launches.Count);
         Assert.Contains(after.PanelDue, r => r.Id == row.Id);
+        var record = file.Load().Runs;
+        Assert.Equal(RunRecord.Result.Unknown, Assert.Single(record.Runs).Result);
+        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
+        Assert.True(record.Blocks(after.Reminder(row.Id)!));
     }
 
     [Fact]
@@ -508,6 +512,8 @@ public sealed class RunOnceTests
         await after.AutomaticDrain;
         Assert.Empty(later.Launches);
         Assert.Contains(after.PanelDue, r => r.Id == row.Id && r.FireAt == until);
+        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
+        Assert.True(file.Load().Runs.Blocks(after.Reminder(row.Id)!));
     }
 
     [Fact]
@@ -533,6 +539,10 @@ public sealed class RunOnceTests
         after.Start();
         await after.AutomaticDrain;
         Assert.DoesNotContain(fake.Launches, x => x.Request.Automatic);
+        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
+        var record = file.Load().Runs;
+        Assert.True(record.Blocks(after.Reminder(row.Id)!));
+        Assert.Equal([until, row.DueAt.Plus(600)], record.Runs.Select(run => run.Fire!.Value));
     }
 
     [Theory]
@@ -563,6 +573,33 @@ public sealed class RunOnceTests
         else Assert.Empty(fake.Launches);
     }
 
+    [Fact]
+    public async Task TheRecordKeepsAnObservedLaunchAfterAnOlderSaveDropsTheMark()
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Row(folder, clock);
+        var file = Seed(folder, row);
+        Assert.False(File.Exists(file.RunRecordPath));
+        using (var store = new ModelFakes().Store(file, clock, prefs: On(), home: folder.Path))
+        {
+            store.Start();
+            await store.AutomaticDrain;
+        }
+        Cli(file, folder, clock, "reopen", row.Id);
+        file.Mutate(data => data.Reminders = [Assert.Single(data.Reminders) with { LastRunFor = null }]);
+        Cli(file, folder, clock, "snooze", row.Id, "--in", "1h");
+        Cli(file, folder, clock, "dismiss", row.Id);
+        Cli(file, folder, clock, "reopen", row.Id);
+        var fake = new ModelFakes();
+        using var after = fake.Store(new(file.Path), clock, prefs: On(), home: folder.Path);
+        after.Start();
+        await after.AutomaticDrain;
+        Assert.Empty(fake.Launches);
+        Assert.True(after.LegacyBlocks(after.Reminder(row.Id)!));
+        Assert.True(file.Load().Runs.Blocks(after.Reminder(row.Id)!));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -575,15 +612,18 @@ public sealed class RunOnceTests
         var clock = new Clock();
         var row = MinuteRepeat(folder, clock, 1);
         if (previouslyRan) row = row with { RanTimes = [row.DueAt] };
+        var file = Seed(folder, row);
         var gate = new TaskCompletionSource<(string?, string)>();
         var fake = new ModelFakes { OnLaunch = (_, _) => gate.Task };
-        using var store = fake.Store(Seed(folder, row), clock, prefs: On(), home: folder.Path);
+        using var store = fake.Store(file, clock, prefs: On(), home: folder.Path);
         store.Start();
         var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(row.Id));
         var earlier = row.DueAt.Plus(-60);
         Assert.Null(store.Save(row.Id, x => x with { DueAt = earlier }));
         gate.SetResult(("Could not start", ""));
         Assert.Equal("Could not start", await run);
+        Assert.False(file.Load().Runs.IsSpent(row));
+        Assert.Empty(file.Load().Runs.SpentSlots(store.Reminder(row.Id)!, row.DueAt.Plus(60), TimeZoneInfo.Utc));
         gate = new();
         clock.Now = earlier.Plus(59);
         store.Tick();
@@ -610,6 +650,8 @@ public sealed class RunOnceTests
         await MoveAwayDuringRun(store, fake, row, row.DueAt.Plus(-60));
         clock.Now = row.DueAt.Plus(-60);
         Cli(file, folder, clock, "snooze", row.Id, "--at", row.DueAt.Plus(snoozePastSlot).Iso());
+        var snoozed = Assert.Single(file.Load().Reminders);
+        Assert.Equal([row.DueAt], file.Load().Runs.SpentSlots(snoozed, row.DueAt.Plus(60), TimeZoneInfo.Utc));
         clock.Now = row.DueAt.Plus(60);
         store.Tick();
         await store.AutomaticDrain;

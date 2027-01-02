@@ -283,11 +283,15 @@ public sealed class SchedulerReviewTests
         fakes.OnLaunch = (_, _) => release.Task;
         using var store = fakes.Store(file, clock, prefs: On());
         store.Start();
+        var entry = Assert.Single(file.Load().Runs.Runs);
+        Assert.Equal(RunRecord.Result.Started, entry.Result);
         using (Files.Lock(folder["reminders.lock"], TimeSpan.Zero))
         {
             release.SetResult((null, ""));
             await store.AutomaticDrain;
             Assert.NotNull(store.BusyWith);
+            var stillStarted = RunRecord.FromJson(Json.Parse(File.ReadAllBytes(file.RunRecordPath!)));
+            Assert.Equal(entry, Assert.Single(stillStarted.Runs));
             Assert.Null(store.Run(r.Id));
             Assert.Contains("result", store.Panels.View.Content?.Quote ?? "", StringComparison.OrdinalIgnoreCase);
             Assert.False(store.Panels.View.Content?.Primary?.Enabled);
@@ -296,6 +300,8 @@ public sealed class SchedulerReviewTests
         Assert.Equal(ReminderStatus.Done, file.Load().Reminders[0].Status);
         Assert.Single(fakes.Launches);
         Assert.Null(store.BusyWith);
+        store.Tick();
+        Assert.Equal(entry with { Result = RunRecord.Result.Ran }, Assert.Single(file.Load().Runs.Runs));
     }
 
     [Theory]
@@ -565,16 +571,131 @@ public sealed class SchedulerReviewTests
         };
         using var store = fakes.Store(file, clock, prefs: On());
         store.Start();
+        var waiting = Assert.Single(file.Load().Runs.Runs, run => run.Reminder == second.Id);
+        Assert.Equal(RunRecord.Result.Waiting, waiting.Result);
         clock.Now = noon.Plus(15);
         release.SetResult((null, ""));
         await store.AutomaticDrain;
+        Assert.Equal(waiting, Assert.Single(file.Load().Runs.Runs, run => run.Reminder == second.Id));
         store.Tick();
         await store.AutomaticDrain;
         Assert.Null(file.Load().Reminders[1].HandledAt);
+        Assert.DoesNotContain(file.Load().Runs.Runs, run => run.Reminder == second.Id);
         clock.Now = noon;
         store.Tick();
         await store.AutomaticDrain;
         Assert.Equal(ReminderStatus.Done, file.Load().Reminders[1].Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStaleClickDiscardsAnOffTurnEvenWithoutStartingAnything(bool busy)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var first = Session(1, clock.Now.Plus(-1));
+        var next = Session(2, clock.Now);
+        var file = Seed(folder["reminders.json"], first, next);
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => release.Task };
+        using var store = fakes.Store(file, clock, prefs: On());
+        store.Start();
+        var shown = store.Reminder(next.Id)!;
+        Assert.Equal(RunRecord.Result.Waiting, Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id).Result);
+        Assert.True(store.Snooze([next.Id], clock.Now.Plus(300)));
+        using (busy ? Files.Lock(folder["reminders.lock"], TimeSpan.Zero) : null)
+            Assert.Null(store.Run(next.Id, shown: shown));
+        if (busy) store.Tick();
+        Assert.DoesNotContain(file.Load().Runs.Runs, run => run.Reminder == next.Id);
+        release.SetResult((null, ""));
+        await store.AutomaticDrain;
+        Assert.Single(fakes.Launches);
+    }
+
+    [Fact]
+    public async Task ADeferredRolledTurnReplacesTheOldWaitingEntry()
+    {
+        var clock = new Clock();
+        var first = Session(1, clock.Now.Plus(-1));
+        var next = Session(2, clock.Now) with { Repeating = new(new Repeat.Rule.Cron(new Cron("* * * * *"))) };
+        var file = Seed(null, first, next);
+        var release = new TaskCompletionSource<(string?, string)>();
+        var defer = true;
+        var fakes = new ModelFakes();
+        fakes.OnLaunch = (r, request) =>
+        {
+            if (r.Id == first.Id) return release.Task;
+            if (defer)
+            {
+                defer = false;
+                // Only the final check sees the clock move back.
+                clock.Now = r.DueAt.Plus(-1);
+            }
+            request.Confirm?.Invoke();
+            return Task.FromResult<(string?, string)>((null, ""));
+        };
+        using var store = fakes.Store(file, clock, prefs: On());
+        store.Start();
+        var waiting = Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id);
+        clock.Now = next.DueAt.Plus(125);
+        release.SetResult((null, ""));
+        await store.AutomaticDrain;
+        var rolled = Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id);
+        Assert.NotEqual(waiting.Id, rolled.Id);
+        Assert.Equal(RunRecord.Result.Waiting, rolled.Result);
+        Assert.Equal(next.DueAt.Plus(120), rolled.Due);
+        clock.Now = next.DueAt.Plus(125);
+        store.Tick();
+        await store.AutomaticDrain;
+        Assert.Equal(rolled with { Result = RunRecord.Result.Ran }, Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id));
+    }
+
+    [Theory]
+    [InlineData(false, -10, -5, false)]
+    [InlineData(false, -10, 5, true)]
+    [InlineData(false, 0, -5, true)]
+    [InlineData(true, 0, -5, true)]
+    public async Task ACommandFailureOnlyStaysWhenItRanForItsFire(bool automatic, int begin, int end, bool spent)
+    {
+        using var folder = new TestFolder();
+        var clock = new Clock();
+        var row = Session(1, clock.Now.Plus(-begin)) with { Action = ReminderAction.Command, Cwd = folder.Path, Command = "sample" };
+        var file = Seed(null, row);
+        var fakes = new ModelFakes
+        {
+            OnCommand = (_, _, _) =>
+            {
+                clock.Now = row.FireAt.Plus(end);
+                throw new IOException("Example result unavailable");
+            },
+        };
+        using var store = fakes.Store(file, clock, prefs: automatic ? On() : null, home: folder.Path);
+        store.Start();
+        if (automatic) await store.AutomaticDrain;
+        else Assert.Contains("Example result unavailable", await Assert.IsAssignableFrom<Task<string?>>(store.Run(row.Id)));
+        var entries = file.Load().Runs.Runs;
+        if (spent) Assert.Equal(RunRecord.Result.Failed, Assert.Single(entries).Result);
+        else Assert.Empty(entries);
+    }
+
+    [Fact]
+    public async Task ALaunchInDoubtSettlesItsOwnEntryEvenAfterDeletion()
+    {
+        var clock = new Clock();
+        var row = Session(1, clock.Now.Plus(60));
+        var file = Seed(null, row);
+        var release = new TaskCompletionSource<(string?, string)>();
+        var fakes = new ModelFakes { OnLaunch = (_, _) => release.Task, LaunchInDoubt = true };
+        using var store = fakes.Store(file, clock);
+        store.Start();
+        var run = Assert.IsAssignableFrom<Task<string?>>(store.Run(row.Id));
+        var started = Assert.Single(file.Load().Runs.Runs);
+        Assert.Equal(RunRecord.Result.Started, started.Result);
+        Assert.True(store.Delete([row.Id]));
+        release.SetResult(("Example ambiguous answer", ""));
+        Assert.Equal("Example ambiguous answer", await run);
+        Assert.Equal(started with { Result = RunRecord.Result.Doubt }, Assert.Single(file.Load().Runs.Runs));
     }
 
     [Fact]
@@ -791,11 +912,14 @@ public sealed class SchedulerReviewTests
         {
             OnLaunch = (r, _) => r.Id == first.Id ? release.Task : Task.FromResult<(string?, string)>((null, ""))
         };
-        using var store = fakes.Store(Seed(null, first, next), clock, prefs: On(), home: folder.Path);
+        var file = Seed(null, first, next);
+        using var store = fakes.Store(file, clock, prefs: On(), home: folder.Path);
         store.Start();
         Assert.True(store.RunningAutomatically(next.Id));
         if (change == "snoozed") Assert.True(store.Snooze([next.Id], clock.Now.Plus(300)));
         if (change == "moved") Assert.Null(store.Save(next.Id, r => r with { DueAt = clock.Now.Plus(300) }));
+        var queued = Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id);
+        Assert.Equal(RunRecord.Result.Waiting, queued.Result);
         var shown = store.Reminder(next.Id)!;
         var entry = Assert.Single(Menus.Reminder(store, shown), item => item.Kind == ActionKind.Run);
         var button = NotificationContent.RunButton(store, shown);
@@ -812,6 +936,7 @@ public sealed class SchedulerReviewTests
             Assert.Null(run);
             Assert.Single(fakes.Launches, call => call.Reminder.Id == next.Id);
             Assert.True(explained);
+            Assert.Equal(queued with { Result = RunRecord.Result.Ran }, Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id));
         }
         else
         {
@@ -819,6 +944,10 @@ public sealed class SchedulerReviewTests
             var actual = Assert.Single(fakes.Launches, call => call.Reminder.Id == next.Id);
             Assert.False(actual.Request.Automatic);
             Assert.Equal(shown.FireAt, actual.Reminder.FireAt);
+            var manual = Assert.Single(file.Load().Runs.Runs, run => run.Reminder == next.Id);
+            Assert.NotEqual(queued.Id, manual.Id);
+            Assert.Equal(RunRecord.Actor.User, manual.By);
+            Assert.Equal(shown.FireAt, manual.Fire);
         }
     }
 
