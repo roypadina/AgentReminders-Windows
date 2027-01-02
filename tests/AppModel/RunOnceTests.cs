@@ -276,6 +276,23 @@ public sealed class RunOnceTests
     }
 
     [Fact]
+    public void TheDemoRefusesAReminderThatMovedToo()
+    {
+        var clock = new Clock();
+        using var store = Fixtures.EmptyStore(clock);
+        var row = new Reminder("abcd0001", "Example", clock.Now, clock.Now, "user") { Action = ReminderAction.New };
+        store.Change(null, list => list.Add(row));
+        var shown = store.Reminder(row.Id);
+        var moved = row with { DueAt = clock.Now.Plus(120) };
+        store.File.Mutate(data => data.Reminders = [moved]);
+        Assert.Null(store.Run(row.Id, shown: shown));
+        Assert.Equal(moved, store.Reminder(row.Id));
+        Assert.Empty(store.Failures);
+        Assert.Null(store.Run(row.Id));
+        Assert.Single(store.Failures);
+    }
+
+    [Fact]
     public async Task ACutOffRunCountsForTheLastSlot()
     {
         using var folder = new TestFolder();

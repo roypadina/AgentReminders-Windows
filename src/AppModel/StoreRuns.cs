@@ -7,14 +7,17 @@ internal sealed partial class Store
     internal Task<string?>? Run(string id, bool startNew = false, Reminder? shown = null, bool fromHistory = false)
     {
         if (disposed || ChangesOff || launching.Contains(id)) return null;
+        var shownNotes = shown is null ? Reminder(id)?.Notes : null;
+        var kind = startNew ? ActionKind.StartNewSession : ActionKind.Run;
         if (AppMode != Mode.App)
         {
-            if (Reminder(id) is { Effective.Action: not ReminderAction.Remind }) failures[id] = new("The demo never starts a session.");
+            Now = clock.Now;
+            if (Load(observe: started) && Reminder(id) is { Status: ReminderStatus.Scheduled, Effective.Action: not ReminderAction.Remind } demo &&
+                (shown is null || NotificationContent.Matches(shown, demo, kind)) && (shownNotes is null || demo.Notes == shownNotes))
+                failures[id] = new("The demo never starts a session.");
             Sync(handle: false);
             return null;
         }
-        var shownNotes = shown is null ? Reminder(id)?.Notes : null;
-        var kind = startNew ? ActionKind.StartNewSession : ActionKind.Run;
         var alreadyQueued = false;
         Reminder? launch = null, expired = null;
         Guid entry = default;
