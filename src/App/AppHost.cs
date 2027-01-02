@@ -136,8 +136,8 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
 
     private void OnPower(object sender, PowerModeChangedEventArgs e) => Post(() =>
     {
-        if (e.Mode == PowerModes.Suspend) { tray?.ClosePanel(); kit?.MakeWay(); }
-        if (e.Mode == PowerModes.Resume) store?.Wake();
+        if (e.Mode == PowerModes.Suspend) { popups?.Sleep(true); tray?.ClosePanel(); kit?.MakeWay(); }
+        if (e.Mode == PowerModes.Resume) { popups?.Sleep(false); store?.Wake(); }
     });
 
     private void OnTimeChanged(object? sender, EventArgs e) => Post(() => store?.Wake());
@@ -147,6 +147,7 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
         {
             wasLocked = e.Reason == SessionSwitchReason.SessionLock;
+            popups?.SessionLocked(wasLocked);
             if (wasLocked) { tray?.ClosePanel(); kit?.MakeWay(); }
             else store?.Wake();
         }
@@ -219,6 +220,15 @@ internal sealed class AppHost(Application app, string first) : IHostActions, IWi
         }
         else windows.ShowMain();
     }
+
+    internal void ShowHistory()
+    {
+        if (IsEnding) return;
+        BeforeWindow();
+        windows?.ShowHistory();
+    }
+
+    public NoticeLive UpdateHistory(NoticeEntry entry) => kit is { } parts ? NoticeUpdates.Live(entry, parts.Updater) : new();
 
     internal void ShowSettings(SettingsPage page = SettingsPage.General)
     {

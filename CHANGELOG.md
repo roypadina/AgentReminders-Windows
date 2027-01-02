@@ -6,6 +6,7 @@ All notable changes to Agent Reminders for Windows are recorded here. The format
 
 ### Added
 
+- **Notification History** (Ctrl+H) lists every reminder pop-up with what happened to it: shown, snoozed, missed, run, or marked by an agent. Its buttons still work there, and a reminder you dismissed by mistake can resume its session with one click. Settings › General sets how many days it is kept, from 1 to 365; it starts with 7.
 - Choose when a pop-up tells you about a new version: when it is out, once a week or never. The tray menu and Settings always show it, with the changes of every version you missed.
 - Drag reminder pop-ups where you want them, including grouped reminders.
 

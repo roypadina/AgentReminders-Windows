@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using PadinaDesign;
+using PadinaKit;
 using static PadinaDesign.PD;
 
 namespace AgentReminders.App;
@@ -25,11 +26,20 @@ internal sealed class MainView : DockPanel
     private readonly PDButton grouping;
     private readonly Border notice = new();
     private readonly Border empty = new();
+    private const string HistoryKey = "History";
+    private readonly Border historyHost = new();
+    private readonly FrameworkElement remindersPage;
+    private readonly IHostActions host;
+    private NoticeHistoryPage? history;
+    private NoticeFeed? historyFeed;
+    internal NoticeFeed HistoryFeed => historyFeed ??= new(store.History);
+    private int historyDays;
+    internal bool ShowingHistory { get; private set; }
     private ValueList<ListGroup>? sections;
     private ValueList<FilterItem>? filters;
     private EmptyList? emptyState;
     private (string? Problem, string? ClipboardProblem, string? UndoRefusal, bool Copied) notices;
-    private bool filling, queued, searchFromModel;
+    private bool filling, queued;
     private int reveals;
 
     internal ListBox List { get; } = new ListBox { SelectionMode = SelectionMode.Extended }.Named("Reminders");
@@ -38,15 +48,23 @@ internal sealed class MainView : DockPanel
     internal MainView(Store store, IHostActions host, IMainWindows windows)
     {
         this.store = store;
+        this.host = host;
         commands = new(store, host, windows, this);
         sidebar = new PDSidebar("Reminders", key =>
         {
-            if (Enum.TryParse<MainFilter>(key, out var value)) store.Main.SetFilter(store, value);
+            if (key == HistoryKey) ShowHistory(focus: false);
+            else if (Enum.TryParse<MainFilter>(key, out var value))
+            {
+                ShowingHistory = false;
+                store.Main.SetFilter(store, value);
+                Refresh();
+            }
         });
 
         search = new PDSearch("Search", text =>
         {
-            if (!searchFromModel) store.Main.SetSearch(store, text);
+            store.Main.SetSearch(store, text);
+            if (ShowingHistory) history?.SearchChanged();
         }, "Search") { Next = List };
         add = new PDButton("New Reminder", () => store.Edit(), "New Reminder (Ctrl+N)", PDButtonKind.Filled, glyph: PDGlyph.Add);
         grouping = new PDButton("Group By", () => { }, "Group reminders", menu: true);
@@ -121,7 +139,8 @@ internal sealed class MainView : DockPanel
 
         empty.Visibility = Visibility.Collapsed;
         var body = new Grid { Children = { List, empty } };
-        var page = Fill(body, top: V(0, toolbar, notice));
+        remindersPage = Fill(body, top: notice);
+        var page = Fill(new Grid { Children = { remindersPage, historyHost } }, top: toolbar);
         var columns = new PDColumns("Reminders", [new(sidebar, 132, 165, "Sidebar width"), new(page, 365, 615, "Reminders width")]);
         AddDocked(commands.Menu, Dock.Top);
         Children.Add(columns);
@@ -175,9 +194,19 @@ internal sealed class MainView : DockPanel
     internal bool Press(Key key, ModifierKeys modifiers, bool onList, bool editingText) =>
         commands.Press(key, modifiers, onList, editingText);
 
+    internal void ShowHistory(bool focus = true)
+    {
+        ShowingHistory = true;
+        store.Selection.Clear();
+        history ??= HistoryPage.Make(store, HistoryFeed, host, search);
+        Refresh();
+        if (focus) search.Focus();
+    }
+
     internal void Reveal(string id)
     {
         if (store.Reminder(id) is not { } reminder) return;
+        ShowingHistory = false;
         store.Main.Reveal(store, reminder);
         Refresh(id);
     }
@@ -191,21 +220,33 @@ internal sealed class MainView : DockPanel
             filters = newFilters;
             var items = newFilters.Select(item => new PDSidebarItem(item.Filter.ToString(), item.Title,
                 FilterGlyph(item.Filter), item.Count)).ToArray();
-            sidebar.Set([new("open", "", items[..3]), new("closed", "", items[3..6]), new("all", "", items[6..])]);
+            sidebar.Set([new("open", "", items[..3]), new("closed", "", items[3..6]), new("all", "", items[6..]),
+                new("history", "", [new(HistoryKey, "Notification History", PDGlyph.History)])]);
             // The kit hides untitled headings. Keep the gap on their bodies so it isn't a selectable row.
             if (sidebar.Content is Panel stack)
                 foreach (var section in stack.Children.OfType<StackPanel>().Skip(1))
                     section.Margin = new Thickness(0, 12, 0, 0);
         }
-        sidebar.Selected = selectedFilter.ToString();
+        sidebar.Selected = ShowingHistory ? HistoryKey : selectedFilter.ToString();
         if (search.Value != store.Main.Search)
         {
-            searchFromModel = true;
-            try { search.Value = store.Main.Search; }
-            finally { searchFromModel = false; }
+            search.Value = store.Main.Search;
+            if (ShowingHistory) history?.SearchChanged();
         }
+        grouping.Visibility = ShowingHistory ? Visibility.Collapsed : Visibility.Visible;
         add.IsEnabled = !store.ChangesOff;
         commands.Refresh();
+        historyHost.Child = ShowingHistory ? history : null;
+        remindersPage.Visibility = ShowingHistory ? Visibility.Collapsed : Visibility.Visible;
+        if (ShowingHistory)
+        {
+            if (historyDays != store.HistoryDays)
+            {
+                historyDays = store.HistoryDays;
+                history?.DaysChanged();
+            }
+            return;
+        }
 
         var next = store.Main.Sections(store);
         var noItems = next.Count == 0;

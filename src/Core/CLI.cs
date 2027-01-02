@@ -1,3 +1,4 @@
+using PadinaKit;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -471,6 +472,9 @@ internal static partial class CLI
                 file.Reminders = file.Reminders.RemoveAt(i);
                 return r;
             });
+            if (ReminderNotices.HistoryPath(store.Path) is { } path)
+                try { ReminderNotices.Remove(new NoticeHistory(path), new HashSet<string>(StringComparer.Ordinal) { removed.Id }); }
+                catch (NoticeHistoryException) { }
             return o.Has("json") ? Output(Item(removed)) : $"Reminder {removed.Id} deleted.";
         }
 
@@ -548,9 +552,23 @@ internal static partial class CLI
             mutating = true;
             try { mutationSettings = settingsSnapshot.Value; }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or DecodeException or TimeoutException) { }
-            var saved = store.Mutate(body);
+            ValueList<Reminder> before = [], after = [];
+            var saved = store.Mutate(file =>
+            {
+                before = file.Reminders;
+                var result = body(file);
+                after = file.Reminders;
+                return result;
+            });
             CheckStore();
-            return saved ?? throw new Failure("nothing was changed");
+            if (saved is null) throw new Failure("nothing was changed");
+            if (ReminderNotices.HistoryPath(store.Path) is { } path)
+            {
+                var history = new NoticeHistory(path);
+                foreach (var change in ReminderNotices.Steps(before, after, ReminderNotices.Origin.Cli, now, AgentSession?.Kind))
+                    ReminderNotices.Record(history, change, synchronously: true);
+            }
+            return saved;
         }
 
         private void CheckStore()

@@ -13,7 +13,27 @@ namespace AgentReminders.App;
 /// <summary>Hosts AppModel's current snapshot in the kit's no-activate notification window.</summary>
 internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
 {
-    private readonly Func<bool> welcomes = welcomesNotifications ?? WindowsWelcomesNotifications;
+    private string? shellHold;
+    private bool sleeping;
+    private string? Suppression() => sleeping ? null : historyBlock ??
+        (GetSystemMetrics(80) == 0 ? "noDisplay" : shellHold);
+    private string? historyBlock;
+
+    internal void SessionLocked(bool locked)
+    {
+        historyBlock = locked ? "locked" : null;
+        if (locked && !sleeping && wanted.Item is { Kind: not NoticeKind.Preview })
+            store?.Panels.HeldByWindows(wanted, "locked");
+    }
+
+    internal void Sleep(bool sleeping) => this.sleeping = sleeping;
+
+    private bool Welcomes()
+    {
+        shellHold = null;
+        if (welcomesNotifications is not null) return welcomesNotifications();
+        return WindowsWelcomesNotifications(out shellHold);
+    }
     private Store? store;
     private PopupView wanted = PopupView.Empty;
     private PDPopup? popup;
@@ -69,10 +89,11 @@ internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
         }
 
         var sample = item.Kind == NoticeKind.Preview;
-        if (!sample && !welcomes())
+        if (!sample && !Welcomes())
         {
             // This includes the shell's quiet period. Retain the model snapshot and retry;
             // explicit previews can still use the kit's preview path.
+            if (Suppression() is { } code) store?.Panels.HeldByWindows(view, code);
             CloseWindow();
             if (retry is null)
             {
@@ -108,7 +129,13 @@ internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
             {
                 if (panel != face) return;
                 if (face.IsVisible) QueueDelivery();
-                else CloseMenu();
+                else
+                {
+                    store?.Panels.HiddenForHistory();
+                    if (!preview) _ = Welcomes();
+                    if (!preview && Suppression() is { } code) store?.Panels.HeldByWindows(face.View, code);
+                    CloseMenu();
+                }
             };
             face.LayoutUpdated += (_, _) => { if (panel == face && face.IsVisible) QueueDelivery(); };
         }
@@ -135,6 +162,8 @@ internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
             };
             popup = sample ? PDPopup.Preview(window, 0, spot: activeSpot) : PDPopup.Show(window, spot: activeSpot);
         }
+        if (!sample && !current.IsVisible && Suppression() is { } hidden)
+            store?.Panels.HeldByWindows(view, hidden);
         QueueDelivery();
     }
 
@@ -151,7 +180,7 @@ internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
         if (panel is not { IsVisible: true, IsLoaded: true } face || preview || dragging ||
             Window.GetWindow(face) is not { IsVisible: true } window) return;
         var view = face.View;
-        if (wanted != view || !welcomes()) return;
+        if (wanted != view || !Welcomes()) return;
 
         if (view.Item is not { } item || face.ActualWidth <= 0 || face.ActualHeight <= 0) return;
         if (item.Kind == NoticeKind.Block)
@@ -167,12 +196,19 @@ internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
             AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent, text, AppLook.Name);
     }
 
-    private static bool WindowsWelcomesNotifications()
+    private static bool WindowsWelcomesNotifications(out string? hold)
     {
-        // Match the kit's exclusions and also hold during the shell's quiet period.
-        const int Away = 1, Busy = 2, FullScreen = 3, Presentation = 4, QuietTime = 6, App = 7;
-        return SHQueryUserNotificationState(out var state) < 0 ||
-            state is not (Away or Busy or FullScreen or Presentation or QuietTime or App);
+        // The shell reports quiet time, not which Focus setting the user selected.
+        hold = SHQueryUserNotificationState(out var state) < 0 ? null : state switch
+        {
+            1 => "away",
+            2 or 7 => "busy",
+            3 => "fullScreen",
+            4 => "presentation",
+            6 => "quietTime",
+            _ => null,
+        };
+        return hold is null;
     }
 
     private void Hover(bool inside)
@@ -336,6 +372,7 @@ internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
             };
             leave.Start();
         }
+        store?.Panels.HiddenForHistory();
         (popup, panel, pinned, activeSpot, refit) = (null, null, null, null, null);
         dragWatch?.Stop();
         dragWatch = null;
@@ -360,6 +397,8 @@ internal sealed class Popups(Func<bool>? welcomesNotifications = null) : IPopups
 
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetForegroundWindow(nint window);
+
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
 
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out int state);

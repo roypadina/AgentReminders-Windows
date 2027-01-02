@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using PadinaDesign;
+using PadinaKit;
 using static AgentReminders.LaunchSettings.Key;
 using static PadinaDesign.PD;
 
@@ -65,12 +66,17 @@ internal sealed class SettingsViews
                 ToggleSetting("Play a sound when a reminder is due", () => store.PlaySound, on => store.SetPreference("playSound", on)),
                 PickerSetting("Default snooze", Remind.Snooze.Select(option => (option, option.Title())), () => store.DefaultSnooze,
                     option => store.SetPreference("defaultSnooze", option.Raw()))),
+            HistoryGroup(new NoticeDaysSetting(store.HistoryDays, store.CountHistory, (days, at) =>
+                Root.Dispatcher.InvokeAsync(() => store.SetHistoryDays(days, at)).Task.Unwrap())),
             new PDGroup("Guide", new PDBlock(Button("Agent Reminders Guide", host.ShowGuide,
                 "A short tour: reminders from agents, the panel, one-click resume, and setting up your agents"))),
             host.UpdateSettings(), host.UsageSettings(),
             new PDGroup("About", new PDBlock(new PDFlow(8, Button("About Agent Reminders…", host.ShowAbout,
                 "Version, source code and credits"), Button("Support on Ko-fi ☕", OpenSupport, "Open ko-fi.com in the browser")))));
     }
+
+    internal static PDGroup HistoryGroup(NoticeDaysSetting setting) =>
+        new("Notification History", "Kept on this PC and never sent anywhere.", null, setting);
 
     private static void OpenSupport()
     {

@@ -264,6 +264,8 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     }
 
     /// <summary>Commands (including a late command on a session reminder) record an exit status. Session launches never do.</summary>
+    internal bool CanRunFromHistory => Status is ReminderStatus.Dismissed or ReminderStatus.Expired;
+
     internal bool WasLaunched => Status == ReminderStatus.Done && ClosedBy == "launch" && LaunchedAt is not null &&
         Action is ReminderAction.Resume or ReminderAction.New && ExitStatus is null;
     internal bool SeenThisFire => Status == ReminderStatus.Scheduled && SeenAt >= FireAt;

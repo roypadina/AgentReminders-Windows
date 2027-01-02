@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace AgentReminders;
 
@@ -36,6 +37,18 @@ internal sealed class ReminderStore
         Reminder.LogName(r.Id, r.FireAt) is not null
         ? System.IO.Path.Combine(folder, FormattableString.Invariant($"auto-{System.IO.Path.GetFileName(Path)}-{r.Id}-{r.DueAt.UtcTicks}-{r.FireAt.UtcTicks}.claim"))
         : null;
+
+    private const string ClosedHistoryClaim = "\nclosed-history";
+
+    internal static byte[] ClaimToken(string id, bool fromClosed = false) =>
+        Encoding.UTF8.GetBytes(fromClosed ? id + ClosedHistoryClaim : id);
+
+    internal static (string Id, bool FromClosed) ReadClaimToken(byte[] bytes)
+    {
+        var token = Encoding.UTF8.GetString(bytes);
+        return token.EndsWith(ClosedHistoryClaim, StringComparison.Ordinal)
+            ? (token[..^ClosedHistoryClaim.Length], true) : (token, false);
+    }
 
     internal static string PlannedTime(string claim) => claim[..claim.LastIndexOf('-')];
 

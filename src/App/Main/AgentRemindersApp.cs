@@ -111,7 +111,7 @@ internal sealed class AgentRemindersApp
         var entry = shortcut.Action switch
         {
             ActionKind.New => new MenuEntry("New Reminder", ActionKind.New, !store.ChangesOff),
-            ActionKind.Settings or ActionKind.Exit => new MenuEntry("", shortcut.Action),
+            ActionKind.Settings or ActionKind.Exit or ActionKind.History => new MenuEntry("", shortcut.Action),
             ActionKind.Undo => new MenuEntry("", ActionKind.Undo, CanUndo),
             ActionKind.Redo => new MenuEntry("", ActionKind.Redo, CanRedo),
             _ => Selection().FirstOrDefault(x => x.Kind == shortcut.Action),
@@ -142,6 +142,7 @@ internal sealed class AgentRemindersApp
         {
             case ActionKind.New: if (!store.ChangesOff) store.Edit(); break;
             case ActionKind.Settings: windows.ShowSettings(); break;
+            case ActionKind.History: view.ShowHistory(); break;
             case ActionKind.SetUpAgents: windows.ShowSettings(SettingsPage.Agents); break;
             case ActionKind.About: host.ShowAbout(); break;
             case ActionKind.Guide: host.ShowGuide(); break;

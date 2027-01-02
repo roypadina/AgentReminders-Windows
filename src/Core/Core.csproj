@@ -6,6 +6,7 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../external/PadinaDesignSystem/windows/PadinaKit.History/PadinaKit.History.csproj" />
     <EmbeddedResource Include="../../external/AgentReminders/docs/agent-usage.md" LogicalName="agent-usage.md" />
     <InternalsVisibleTo Include="agent-reminders" />
     <InternalsVisibleTo Include="AgentReminders" />

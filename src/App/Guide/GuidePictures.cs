@@ -30,6 +30,17 @@ internal static class GuidePictures
         return new PDPane(UpdateSettings.Group(updater)) { Width = 550 };
     }
 
+    internal static FrameworkElement History()
+    {
+        var store = Fixtures.HistoryStore();
+        var host = new GuideHost();
+        var view = new MainView(store, host, new MainWindows(store, host)) { Width = 680, Height = 420 };
+        store.Main.SetSearch(store, "deploy soak");
+        view.HistoryFeed.OpenId = ReminderNotices.Id(store.Reminder("1a2b3c4d")!);
+        view.ShowHistory(focus: false);
+        return Picture(view);
+    }
+
     internal static FrameworkElement AgentsSet() => Picture(new Border
     {
         Width = 470,

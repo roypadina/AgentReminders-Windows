@@ -132,6 +132,7 @@ internal sealed class StatusItem : IDisposable
         {
             case ActionKind.New: store.Edit(); break;
             case ActionKind.OpenMain: host.OpenMain(); break;
+            case ActionKind.History: host.ShowHistory(); break;
             case ActionKind.Pause when entry.Option is { } option: store.Pause(option.Date(store.CurrentTime, store.Calendar)); break;
             case ActionKind.ResumeAlerts: store.Pause(null); break;
             case ActionKind.Guide: host.ShowGuide(); break;

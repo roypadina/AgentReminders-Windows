@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using PadinaKit;
 
 namespace AgentReminders;
 
@@ -7,7 +8,11 @@ internal sealed record EditorRequest(string? ReminderID = null, Reminder? Templa
     internal Guid ID { get; } = Guid.NewGuid();
 }
 
-internal sealed record LaunchFailure(string Message, LaunchError? Error = null, bool Automatic = false, string? Output = null);
+internal sealed record LaunchFailure(string Message, LaunchError? Error = null, bool Automatic = false, string? Output = null,
+    Store.ClosedRunTarget? ClosedRun = null)
+{
+    internal bool Matches(Reminder r) => ClosedRun is null || r.CanRunFromHistory && ClosedRun == Store.ClosedTarget(r);
+}
 
 /// <summary>Owns the app's state on its synchronization context. File transactions always read under the Core lock.</summary>
 internal sealed partial class Store : IDisposable
@@ -48,6 +53,8 @@ internal sealed partial class Store : IDisposable
         TimeZoneInfo? calendar = null, string? home = null, string? binary = null)
     {
         File = file;
+        historyPath = mode == Mode.App ? ReminderNotices.HistoryPath(file.Path) : null;
+        History = new(historyPath);
         AppMode = mode;
         Foreign = foreign;
         Prefs = mode == Mode.Demo ? Prefs.Memory() : prefs ?? Prefs.Memory();
@@ -210,8 +217,10 @@ internal sealed partial class Store : IDisposable
     {
         if (started || disposed || AppMode == Mode.Fixture) return;
         started = true;
+        StartHistory();
         if (File.Path is { } path && SynchronizationContext.Current is not null)
-            watch = new FolderWatch(Path.GetDirectoryName(path)!, Tick, "runs");
+            watch = new FolderWatch(Path.GetDirectoryName(path)!, Tick,
+                historyPath is null ? ["runs"] : ["runs", "notices.jsonl", "notices.broken.jsonl"]);
         timers.Tick(TimeSpan.FromSeconds(30), Tick);
         Tick();
     }
@@ -231,6 +240,7 @@ internal sealed partial class Store : IDisposable
     {
         if (disposed) return;
         Now = clock.Now;
+        if (started) TrimHistory();
         var loaded = Load(observe: started);
         if (loaded) RetryRunResults();
         if (loaded && AppMode == Mode.App && Now.Since(lastPrune) > 86_400 &&
@@ -315,14 +325,16 @@ internal sealed partial class Store : IDisposable
         }, resync, successors);
     }
 
-    private bool Commit(string? undo, Action<List<Reminder>> body, bool resync, Dictionary<string, string>? successors = null)
+    private bool Commit(string? undo, Action<List<Reminder>> body, bool resync, Dictionary<string, string>? successors = null,
+        ReminderNotices.Origin origin = ReminderNotices.Origin.App)
     {
         if (ChangesOff) return false;
         Now = clock.Now;
         Dictionary<string, Reminder?>? records = null;
+        ValueList<Reminder> before = [];
         var saved = File.Mutate(file =>
         {
-            var before = file.Reminders;
+            before = file.Reminders;
             var list = before.ToList();
             // A move can clear a completed fire's marker, including the first move after a restart.
             foreach (var r in before)
@@ -340,12 +352,26 @@ internal sealed partial class Store : IDisposable
             return false;
         }
         Reminders = saved;
-        if (records is { Count: > 0 } && undo is not null) RegisterUndo(records, undo, successors);
+        var at = Now;
+        if (before != saved)
+        {
+            RecordHistory(history =>
+            {
+                var both = origin == ReminderNotices.Origin.Undo
+                    ? before.Select(r => r.Id).Intersect(saved.Select(r => r.Id), StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal)
+                    : null;
+                foreach (var change in ReminderNotices.Steps(before, saved, origin, at))
+                    if (both is null || both.Contains(change.Entry.Refs["reminder"])) ReminderNotices.Record(history, change);
+            });
+        }
+        if (records is { Count: > 0 } && undo is not null)
+            RegisterUndo(records, undo, successors, undo == "Delete" ? RemoveHistory(records.Keys) : null);
         if (resync) Sync();
         return true;
     }
 
-    private void RegisterUndo(Dictionary<string, Reminder?> records, string name, Dictionary<string, string>? successors)
+    private void RegisterUndo(Dictionary<string, Reminder?> records, string name, Dictionary<string, string>? successors,
+        Task<IReadOnlyList<NoticeEntry>>? deletedHistory = null)
     {
         var expected = records.Keys.ToDictionary(id => id, id => OnDisk(Reminder(id)), StringComparer.Ordinal);
         revision++;
@@ -392,14 +418,23 @@ internal sealed partial class Store : IDisposable
                     }
                     list[i] = BroughtBack(list[i], current, ranAlready);
                 }
-            }, resync: false))
+            }, resync: false, origin: ReminderNotices.Origin.Undo))
             {
                 if (!ChangesOff) UndoManager.Retry();
                 Sync(handle: false);
                 return;
             }
             ranAlready.ForEach(DropTurns);
-            if (opposite is { Count: > 0 }) RegisterUndo(opposite, name, successors);
+            if (opposite is { Count: > 0 })
+            {
+                Task<IReadOnlyList<NoticeEntry>>? removed = null;
+                if (name == "Delete")
+                {
+                    if (deletedHistory is not null) RestoreHistory(deletedHistory, Now);
+                    else removed = RemoveHistory(opposite.Keys.Where(id => Reminder(id) is null));
+                }
+                RegisterUndo(opposite, name, successors, removed);
+            }
             else
             {
                 UndoLine = null;
@@ -432,6 +467,9 @@ internal sealed partial class Store : IDisposable
     {
         var active = running.GetValueOrDefault(r.Id);
         var sameFireRunning = active is not null && SameFire(active, r);
+        if (closedRuns.Contains((r.Id, r.DueAt))) r = RememberClosedRun(r);
+        var at = File.Path is null ? Now : Now.WholeSecond();
+        if (active?.CanRunFromHistory == true) return DeferClosedRoll(r, at);
         bool Ran() => r.LastRunFor == r.FireAt || ran.Contains(RunFire(r));
         // An in-flight run may still fail to start. Its result will decide what counts.
         if (r.Status != ReminderStatus.Scheduled || sameFireRunning && SameAction(active!, r)) return r;
@@ -440,7 +478,6 @@ internal sealed partial class Store : IDisposable
         var waiting = !sameFireRunning && WaitingForTurn(r);
         if (current?.Status == ReminderStatus.Scheduled && SameFire(current, r) && SameAction(current, r) ||
             waiting && !Ran()) return r;
-        var at = File.Path is null ? Now : Now.WholeSecond();
         if (r.NeedsRoll(at, Calendar))
         {
             // The run result counts against this slot before the restored action rolls.
@@ -493,8 +530,14 @@ internal sealed partial class Store : IDisposable
                 HandleDue(readable: handle);
             }
             var ids = Due.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
-            foreach (var id in failures.Keys.Where(id => !ids.Contains(id) && !launching.Contains(id) &&
-                         Reminder(id)?.Status != ReminderStatus.Scheduled).ToArray()) failures.Remove(id);
+            foreach (var (id, failure) in failures.ToArray())
+            {
+                var reminder = Reminder(id);
+                var keep = failure.ClosedRun is not null
+                    ? reminder is not null && failure.Matches(reminder)
+                    : ids.Contains(id) || launching.Contains(id) || reminder?.Status == ReminderStatus.Scheduled;
+                if (!keep) failures.Remove(id);
+            }
             skippedAutomatic.IntersectWith(ids);
             Main.Prune(this);
             if (copyUntil <= Now) (CopiedForAgent, Feedback, copyUntil) = (null, null, null);
@@ -539,5 +582,6 @@ internal sealed partial class Store : IDisposable
         watch?.Dispose();
         timers.Tick(TimeSpan.FromSeconds(30), null);
         timers.Next(null, null);
+        StopHistory();
     }
 }

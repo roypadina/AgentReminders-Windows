@@ -20,6 +20,7 @@ internal sealed class KitParts : IDisposable
     private readonly Store store;
     private readonly KitStore kept;
     private readonly UpdateWindow updateWindow;
+    private readonly IDisposable updateHistory;
     private readonly bool installedCopy;
     private readonly DispatcherTimer contactDelay = new() { Interval = TimeSpan.FromSeconds(10) };
     private DateTimeOffset? actedAt, planned, installed;
@@ -36,6 +37,7 @@ internal sealed class KitParts : IDisposable
         // Every model mutation is saved before its effect. The quit handler releases the watch and timers after setup starts.
         Updater = new(App, kept, UpdateWindow.Host(app, () => store.BusyWith ?? (host.HasUnsavedEditor ? "a reminder has unsaved changes" : Cards?.Report.BusyWith), _ => Task.CompletedTask, host.End));
         updateWindow = new(Updater);
+        updateHistory = NoticeUpdates.Record(store.History, Updater);
         Usage = new(App, kept, Build, () => Updater.ForUsageData, KitApps.UninstallKeys,
             appSettings: () => store.UsageSettings(host.StartsWithWindows))
         {
@@ -170,6 +172,7 @@ internal sealed class KitParts : IDisposable
 
     public void Dispose()
     {
+        updateHistory.Dispose();
         begun = false;
         store.UsageCounted -= Count;
         store.UsageTick -= SendUsage;

@@ -39,6 +39,7 @@ internal sealed class StatusPanel : DockPanel
             var (kind, enabled) = e.Key switch
             {
                 Key.Z => (ActionKind.Undo, store.UndoLine is not null),
+                Key.H => (ActionKind.History, true),
                 Key.N => (ActionKind.New, !store.ChangesOff),
                 Key.OemComma => (ActionKind.Settings, true),
                 Key.Q => (ActionKind.Exit, true),

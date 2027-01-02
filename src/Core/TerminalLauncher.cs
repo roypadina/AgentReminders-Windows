@@ -251,7 +251,7 @@ internal sealed class TerminalLauncher(string runsDir, string? program = null) :
             {
                 // A claim that is still open needs to know whether its run had started.
                 if (name.EndsWith(".started", StringComparison.Ordinal) && (claimed ??= entries.Where(x => x.EndsWith(".claim", StringComparison.Ordinal))
-                    .Select(x => Files.Read(x, TimeSpan.Zero) is { } token ? Encoding.UTF8.GetString(token) : "").ToHashSet(StringComparer.Ordinal)).Contains(id)) continue;
+                    .Select(x => Files.Read(x, TimeSpan.Zero) is { } token ? ReminderStore.ReadClaimToken(token).Id : "").ToHashSet(StringComparer.Ordinal)).Contains(id)) continue;
                 if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
                     now - File.GetLastWriteTimeUtc(path) > (name.EndsWith(".words", StringComparison.Ordinal) ? KeepWords : Keep)) Files.Delete(path, TimeSpan.Zero);
             }

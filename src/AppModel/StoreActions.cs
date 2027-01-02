@@ -1,3 +1,5 @@
+using PadinaKit;
+
 namespace AgentReminders;
 
 internal sealed partial class Store
@@ -212,6 +214,9 @@ internal sealed partial class Store
     {
         var reopened = r.Reopened();
         if (!reopened.Auto || reopened.State(Now) != ReminderState.Due) return reopened;
+        if (running.GetValueOrDefault(r.Id)?.CanRunFromHistory == true)
+            return DeferClosedRoll(reopened, File.Path is null ? Now : Now.WholeSecond());
+        if (reopened.NeedsRoll(Now, Calendar) && r.CanRunFromHistory && File.HasRunClaim(r)) return reopened;
         // Bring it back for a click, even if the repeat has a newer due time.
         var pending = new List<Reminder> { reopened };
         global::AgentReminders.Reminder.HandleDue(pending, Now, allowed: false, calendar: Calendar);
@@ -232,6 +237,7 @@ internal sealed partial class Store
         }
         ClipboardProblem = null;
         (CopiedForAgent, Feedback, copyUntil) = (id, feedback, clock.Now.Plus(2));
+        Notice(r, NoticeWhat.Acted, NoticeWho.You, "copied");
         Panels.Announce("Copied");
         Sync(handle: false);
         return true;
@@ -257,7 +263,13 @@ internal sealed partial class Store
         var settings = Settings;
         if (AppMode != Mode.App || IsPaused || !settings.Pushes(r)) return;
         Count("pushes");
-        _ = SendPhone(new(kind, ReminderNotices.Id(notice ?? r), r, settings, NtfyToken, NtfyFallbackURL));
+        _ = PushAndRecord(new(kind, ReminderNotices.Id(notice ?? r), r, settings, NtfyToken, NtfyFallbackURL));
+    }
+
+    private async Task PushAndRecord(PhoneEvent message)
+    {
+        var sent = await SendPhone(message);
+        if (!disposed) Notice(message.ID, new(CurrentTime, sent ? NoticeWhat.PhoneSent : NoticeWhat.PhoneFailed, NoticeWho.App));
     }
 
     private async Task<bool> SendPhone(PhoneEvent message)

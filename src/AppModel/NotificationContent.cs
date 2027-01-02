@@ -5,7 +5,7 @@ internal enum ActionKind
 {
     None, Run, StartNewSession, Done, Dismiss, DismissAll, Snooze, SnoozeOptions, Details, CopyForAgent,
     Close, PreviewClose, Output, New, OpenMain, Pause, ResumeAlerts, Reopen, Edit, CopyID, Delete,
-    Undo, Redo, Save, Duplicate, Settings, Guide, WhatsNew, Update, Report, RequestFeature, About, Support, Exit, SetUpAgents,
+    Undo, Redo, Save, Duplicate, Settings, Guide, WhatsNew, Update, Report, RequestFeature, About, Support, Exit, SetUpAgents, History,
 }
 
 internal enum ButtonDisplay { Title, Icon, TitleAndIcon }
@@ -75,8 +75,6 @@ internal static class NotificationContent
     {
         var failure = store.Failures.GetValueOrDefault(r.Id);
         var pending = store.PendingResultMessage(r.Id);
-        var busy = store.Launching.Contains(r.Id);
-        var allowed = !store.ChangesOff;
         var run = r.Effective;
         var late = store.LateNote(r);
         var (word, symbol, tone) = State(PopupStyles.Of(r, store.Now), r.SnoozedUntil is not null);
@@ -87,7 +85,20 @@ internal static class NotificationContent
                 : (Look.Failed(run).Label, "exclamationmark.triangle", Tone.Fix);
         else if (late is not null)
             (word, symbol) = r.AppliedRule is not null ? ("Late", "clock.badge.exclamationmark") : ("Not run automatically", "bolt.slash");
-        var plain = run.Action == ReminderAction.Remind;
+        var buttons = ReminderButtons(store, r, hairline);
+        return new(word, r.Title, tone, symbol, oneLine ? Look.Summary(run, store.Home) : Look.Runs(run, store.Home),
+            Look.DueLine(r, store.Now), oneLine ? null : Look.Line(r.SessionName, run.Action == ReminderAction.Remind && r.SessionName is not null ? Look.BaseName(Look.OriginFolder(r, store.Home)) : null),
+            Look.Join("\n", pending ?? failure?.Message ?? late, run.Action == ReminderAction.Remind ? run.Notes : null), Primary: buttons.Primary, Actions: buttons.Actions,
+            Close: buttons.Close, KindSymbol: Look.Symbol(run));
+    }
+
+    internal static (ActionButton Primary, ValueList<ActionButton> Actions, ActionButton Close) ReminderButtons(
+        Store store, Reminder r, bool hairline, bool fromHistory = false)
+    {
+        var failure = store.Failures.GetValueOrDefault(r.Id);
+        var busy = store.Launching.Contains(r.Id);
+        var allowed = !store.ChangesOff;
+        var plain = r.Effective.Action == ReminderAction.Remind;
         var newSession = failure?.Error?.OffersNewSession == true;
         var done = new ActionButton("Done", ActionKind.Done, allowed, Short: plain ? "Done" : null, Prominent: plain,
             Tip: "Mark as Done: it happened", Symbol: "checkmark", Display: plain ? ButtonDisplay.TitleAndIcon : ButtonDisplay.Title);
@@ -107,14 +118,12 @@ internal static class NotificationContent
             Symbol: "moon.zzz", Display: ButtonDisplay.Icon));
         if (!plain) actions.Add(done);
         actions.Add(Details(hairline || newSession, "Show the reminder and its full prompt"));
-        var copied = store.CopiedForAgent == r.Id && store.Feedback == Store.CopyFeedback.Popup;
+        var copied = store.CopiedForAgent == r.Id && store.Feedback == (fromHistory ? Store.CopyFeedback.Menu : Store.CopyFeedback.Popup);
         actions.Add(new(copied ? "Copied" : Store.CopyForAgentTitle, ActionKind.CopyForAgent, store.CanCopyForAgent(r.Id),
             Tip: Store.CopyForAgentTip, Symbol: copied ? "checkmark" : "doc.on.doc", Display: ButtonDisplay.Icon));
-        return new(word, r.Title, tone, symbol, oneLine ? Look.Summary(run, store.Home) : Look.Runs(run, store.Home),
-            Look.DueLine(r, store.Now), oneLine ? null : Look.Line(r.SessionName, plain && r.SessionName is not null ? Look.BaseName(Look.OriginFolder(r, store.Home)) : null),
-            Look.Join("\n", pending ?? failure?.Message ?? late, plain ? run.Notes : null), Primary: primary, Actions: actions.ToValueList(),
-            Close: new("Dismiss Reminder", ActionKind.Dismiss, allowed && !busy, Tip: "Dismiss Reminder: it will not happen",
-                Symbol: "xmark", Display: ButtonDisplay.Icon), KindSymbol: Look.Symbol(run));
+        return (primary, actions.ToValueList(),
+            new("Dismiss Reminder", ActionKind.Dismiss, allowed && !busy, Tip: "Dismiss Reminder: it will not happen",
+                Symbol: "xmark", Display: ButtonDisplay.Icon));
     }
 
     internal static ActionButton RunButton(Store store, Reminder r, bool shortTitle = false, bool prominent = true)

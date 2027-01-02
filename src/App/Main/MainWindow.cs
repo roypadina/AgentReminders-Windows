@@ -42,6 +42,12 @@ internal sealed class MainWindows(Store store, IHostActions host) : IMainWindows
         LookForEditor();
     }
 
+    public void ShowHistory()
+    {
+        ShowMain();
+        main?.View.ShowHistory();
+    }
+
     private void LookForEditor()
     {
         if (store.Editing is { } request && editor is null) QueueEditor(request);

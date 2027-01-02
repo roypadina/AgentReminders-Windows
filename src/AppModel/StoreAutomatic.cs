@@ -1,4 +1,4 @@
-using System.Text;
+using PadinaKit;
 using static AgentReminders.ReminderStore;
 
 namespace AgentReminders;
@@ -34,19 +34,23 @@ internal sealed partial class Store
     }
 
     /// <summary>A run of this planned time started before the app ended, and it was snoozed since: nobody knows how far it came.</summary>
-    private bool StartedEarlier(string path, ILookup<string, string> claims) => claims[PlannedTime(path)].Any(file =>
+    private bool StartedEarlier(string path, ILookup<string, string> claims, bool closedHistoryOnly = false) => claims[PlannedTime(path)].Any(file =>
     {
         if (spentClaims.Contains(file)) return false;
-        try { return Files.Read(file, TimeSpan.Zero) is { } other && Started(path, other); }
-        catch (Exception error) when (PreferenceProblem(error)) { return true; }
+        try { return Files.Read(file, TimeSpan.Zero) is { } other && Started(path, other, closedHistoryOnly); }
+        catch (Exception error) when (PreferenceProblem(error)) { return !closedHistoryOnly; }
     });
 
-    private static bool Started(string path, byte[] claim) => Encoding.UTF8.GetString(claim) is var token && AgentRun.IsValidID(token) &&
-        System.IO.File.Exists(AgentRun.StartedPath(Path.GetDirectoryName(path)!, token));
+    private static bool Started(string path, byte[] claim, bool closedHistoryOnly = false)
+    {
+        var (token, fromClosed) = ReadClaimToken(claim);
+        return (!closedHistoryOnly || fromClosed) && AgentRun.IsValidID(token) &&
+            System.IO.File.Exists(AgentRun.StartedPath(Path.GetDirectoryName(path)!, token));
+    }
 
     /// <summary>False: this planned time was claimed or started before. Throws when that cannot be told; then nothing may run by itself.</summary>
     private bool TakeClaim(Reminder r, string runID) => File.ClaimPath(r) is not { } path ||
-        !StartedEarlier(path, ClaimsByTime(Path.GetDirectoryName(path)!)) && Files.Claim(path, Encoding.UTF8.GetBytes(runID));
+        !StartedEarlier(path, ClaimsByTime(Path.GetDirectoryName(path)!)) && Files.Claim(path, ClaimToken(runID));
 
     private void ReleaseClaim(Reminder notice)
     {
@@ -92,6 +96,7 @@ internal sealed partial class Store
             catch (Exception error) when (PreferenceProblem(error))
             {
                 // If we cannot tell whether this fire was claimed, leave it alone until we can read it.
+                if (!interrupted.ContainsKey(r.Id)) Notice(r, NoticeWhat.RunFailed, NoticeWho.Rule, "missed", begin: true);
                 interrupted[r.Id] = r;
                 failures[r.Id] = new("Agent Reminders closed before this could run", Automatic: r.Auto);
                 continue;
@@ -101,9 +106,14 @@ internal sealed partial class Store
                 if (interrupted.Remove(r.Id)) failures.Remove(r.Id);
                 continue;
             }
-            var ran = claim is null || Started(path, claim);
-            interrupted[r.Id] = r;
-            failures[r.Id] = new(ran ? "Agent Reminders closed before the result was known" :
+            // A closed history run spends its slot after a confirmed start, including across restart.
+            // Ordinary interrupted runs keep their existing Undo and recovery behavior.
+            var startedClosed = claim is not null && Started(path, claim, closedHistoryOnly: true) ||
+                StartedEarlier(path, claims, closedHistoryOnly: true);
+            var unknown = claim is null || startedClosed || Started(path, claim);
+            if (!interrupted.ContainsKey(r.Id)) Notice(r, NoticeWhat.RunFailed, NoticeWho.Rule, unknown ? "unknown" : "missed", begin: true);
+            interrupted[r.Id] = startedClosed ? r with { LastRunFor = r.DueAt } : r;
+            failures[r.Id] = new(unknown ? "Agent Reminders closed before the result was known" :
                 "Agent Reminders closed before this could run", Automatic: r.Auto);
         }
     }
@@ -140,10 +150,13 @@ internal sealed partial class Store
                 for (var i = 0; i < list.Count; i++)
                 {
                     var r = list[i];
+                    if (!interrupted.TryGetValue(r.Id, out var cut) || cut.DueAt != r.DueAt || Excluded(r)) continue;
+                    var restoredAt = r.HandledAt;
+                    if (cut.LastRunFor == r.DueAt)
+                        list[i] = r = RememberClosedRun(r);
                     // Undo recorded the time it deferred the roll while this claim was still running.
-                    if (interrupted.TryGetValue(r.Id, out var cut) && SameFire(r, cut) &&
-                        r.HandledAt is { } restoredAt && restoredAt <= at && r.NeedsRoll(restoredAt, Calendar) && !Excluded(r))
-                        list[i] = RollRestored(r, restoredAt);
+                    if (SameFire(r, cut) && restoredAt is { } restored && restored <= at && r.NeedsRoll(restored, Calendar))
+                        list[i] = RollRestored(r, restored);
                 }
                 plan = global::AgentReminders.Reminder.HandleDue(list, at, automatic, calendar: Calendar,
                     exclude: r => Excluded(r) || IsUnmarkedRun(r));
@@ -163,7 +176,7 @@ internal sealed partial class Store
                     claimed.Add(run);
                 }
                 global::AgentReminders.Reminder.FollowSeries(list, at, Calendar, r => launching.Contains(r.Id));
-            }, resync: false);
+            }, resync: false, origin: ReminderNotices.Origin.Clock);
         }
         catch (Exception error) when (PreferenceProblem(error))
         {

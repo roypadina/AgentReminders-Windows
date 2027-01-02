@@ -5,6 +5,7 @@ internal interface IMainWindows
 {
     /// <summary>`select`: this reminder is chosen and in view.</summary>
     void ShowMain(string? select = null);
+    void ShowHistory() => ShowMain();
     /// <summary>A sheet on the main window, which comes up with it.</summary>
     void ShowEditor(EditorRequest request);
     void ShowSettings(SettingsPage page = SettingsPage.General);
@@ -17,6 +18,7 @@ internal interface IMainWindows
 /// <summary>What the main window and Settings need from the running app. `AppHost` gives it; tests give a made-up one.</summary>
 internal interface IHostActions
 {
+    PadinaKit.NoticeLive UpdateHistory(PadinaKit.NoticeEntry entry) => new();
     void ShowWelcome();
     void ShowGuide();
     bool HasWhatsNew => false;

@@ -1,3 +1,5 @@
+using PadinaKit;
+
 namespace AgentReminders;
 
 internal static class Fixtures
@@ -51,6 +53,36 @@ internal static class Fixtures
     {
         ["4d5e6f70"] = new(LaunchError.SessionGone(SessionB).Message, LaunchError.SessionGone(SessionB)),
     };
+
+    internal static Store HistoryStore(IClock? clock = null)
+    {
+        var store = EmptyStore(clock);
+        var now = store.Now;
+        var sample = Reminders(now);
+        var dismissed = sample[0] with { DueAt = now.Plus(-75 * 60), Status = ReminderStatus.Dismissed, ClosedBy = "user" };
+        var missed = sample[6] with { DueAt = now.Plus(-90 * 60) };
+        var snoozed = sample[5] with { DueAt = now.Plus(-120 * 60), SnoozedUntil = now.Plus(55 * 60) };
+        var done = sample[3] with { DueAt = now.Plus(-140 * 60), Status = ReminderStatus.Done, ClosedBy = "user" };
+        var failed = sample[1] with { DueAt = now.Plus(-160 * 60) };
+        store.Change(null, list => list.AddRange([dismissed, missed, snoozed, done, failed]));
+        store.SetFixtureFailure(failed.Id, new("The folder could not be found.", LaunchError.FolderGone("example"), Automatic: true));
+
+        void Record(Reminder r, params NoticeStep[] steps) =>
+            store.History.BeginNow(ReminderNotices.Entry(r) with { Steps = steps });
+        Record(dismissed, new(dismissed.DueAt, NoticeWhat.Shown, NoticeWho.App, "due"),
+            new(dismissed.DueAt.Plus(5), NoticeWhat.PhoneSent, NoticeWho.App),
+            new(dismissed.DueAt.Plus(120), NoticeWhat.Snoozed, NoticeWho.You, Until: now.Plus(-1800)),
+            new(now.Plus(-1800), NoticeWhat.ShownAgain, NoticeWho.App, "returned"),
+            new(now.Plus(-120), NoticeWhat.Dismissed, NoticeWho.You));
+        Record(missed, new NoticeStep(missed.DueAt, NoticeWhat.NotShown, NoticeWho.App, "paused"));
+        Record(snoozed, new(snoozed.DueAt, NoticeWhat.Shown, NoticeWho.App, "due"),
+            new(snoozed.DueAt.Plus(120), NoticeWhat.Snoozed, NoticeWho.You, Until: snoozed.SnoozedUntil));
+        Record(done, new(done.DueAt, NoticeWhat.Shown, NoticeWho.App, "due"),
+            new(done.DueAt.Plus(180), NoticeWhat.AgentMark, NoticeWho.Agent, "done", "Claude"));
+        Record(failed, new(failed.DueAt, NoticeWhat.RunFailed, NoticeWho.Rule, "folder"),
+            new(failed.DueAt.Plus(2), NoticeWhat.Shown, NoticeWho.App, "failed"));
+        return store;
+    }
 
     internal static Store EmptyStore(IClock? clock = null, Prefs? prefs = null, string? file = null, IWindows? windows = null) =>
         new(new ReminderStore(file), Store.Mode.Fixture, foreign: false, prefs, clock, windows: windows);

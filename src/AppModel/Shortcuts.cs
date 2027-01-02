@@ -5,7 +5,7 @@ internal sealed record Shortcut(ActionKind Action, string Gesture, bool ListOnly
 internal static class Shortcuts
 {
     internal static ValueList<Shortcut> All { get; } = [
-        new(ActionKind.New, "Ctrl+N"), new(ActionKind.Settings, "Ctrl+,"),
+        new(ActionKind.New, "Ctrl+N"), new(ActionKind.History, "Ctrl+H"), new(ActionKind.Settings, "Ctrl+,"),
         new(ActionKind.Undo, "Ctrl+Z", LeaveTextEditing: true),
         new(ActionKind.Redo, "Ctrl+Y", LeaveTextEditing: true),
         new(ActionKind.Redo, "Ctrl+Shift+Z", LeaveTextEditing: true),

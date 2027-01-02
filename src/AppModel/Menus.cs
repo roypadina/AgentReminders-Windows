@@ -81,6 +81,7 @@ internal static class Menus
         entries.AddRange([
             new("New Reminder…", ActionKind.New, !store.ChangesOff),
             new("Open Agent Reminders", ActionKind.OpenMain),
+            new("Notification History", ActionKind.History, Gesture: Shortcuts.For(ActionKind.History)),
             Divider,
             new("Pause Alerts", Children: [
                 new("1 Hour", ActionKind.Pause, Option: Remind.Option.Hour1),

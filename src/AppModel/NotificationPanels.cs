@@ -1,3 +1,5 @@
+using PadinaKit;
+
 namespace AgentReminders;
 
 internal enum NoticeKind { Reminder, Ran, Mark, Note, Preview, Block }
@@ -23,6 +25,10 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     }
 
     private readonly List<AlertItem> ran = [];
+    private readonly HashSet<(NoticeKind Kind, Guid Id, string At)> presented = [];
+    private readonly HashSet<Guid> visibleHistory = [];
+    private readonly Dictionary<(Guid Id, string At), string> heldNotices = [];
+    private readonly Dictionary<(NoticeKind Kind, Guid Id, string At), string> windowsHolding = [];
     private readonly List<MarkNotice> marks = [];
     private readonly Dictionary<string, DateTimeOffset> sounded = new(StringComparer.Ordinal);
     private readonly HashSet<Guid> collapsed = [];
@@ -57,6 +63,7 @@ internal sealed class NotificationPanels(Store store, INotifications output)
             else if (mark.ShownAt is { } shown ? PopupPrefs.MarkExpired(shown, store.Now, Held) : mark.FreshUntil <= store.Now)
                 Remove(mark.Item, EndedBy.App, Why.TimedOut);
         }
+        RecordHeldNotices();
         var due = store.IsPaused ? [] : store.PanelDue.Where(r => !marks.Any(m => m.Item.ID == ReminderNotices.Id(r))).Select(AlertItem.Due).ToList();
         var fresh = due.Where(d => !items.Any(i => SameFire(i, d))).ToArray();
         foreach (var item in items.Where(i => i.Kind == NoticeKind.Reminder && !due.Any(d => SameFire(i, d))).ToArray())
@@ -120,11 +127,12 @@ internal sealed class NotificationPanels(Store store, INotifications output)
     /// <summary>Starts a mark's lifetime only when its notification is visible, alone or in a group.</summary>
     internal void Shown(IEnumerable<Guid> ids, IEnumerable<Guid>? counted = null)
     {
-        if (waitingSounds.Count == 0 && waitingAnnouncements.Count == 0 && marks.All(mark => mark.ShownAt is not null)) return;
         var visible = ids.ToHashSet();
         var now = store.CurrentTime;
         // Rate-limit what actually plays. Sounds for notices delivered together coalesce.
         var audible = counted is null ? visible : visible.Concat(counted).ToHashSet();
+        RecordShowing(audible, now);
+        if (waitingSounds.Count == 0 && waitingAnnouncements.Count == 0 && marks.All(mark => mark.ShownAt is not null)) return;
         if (waitingSounds.RemoveWhere(audible.Contains) != 0 && store.PlaySound &&
             (lastSound is null || now.Since(lastSound.Value) >= 5))
         {
@@ -151,6 +159,69 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         }
         store.RefreshPresentation();
         if (store.AppMode == Store.Mode.Fixture) Sync();
+    }
+
+    private void RecordHeldNotices()
+    {
+        var due = store.Due.ToArray();
+        var active = due.Select(ReminderNotices.Fire).ToHashSet();
+        foreach (var fire in heldNotices.Keys.Where(key => !active.Contains(key)).ToArray()) heldNotices.Remove(fire);
+        var panel = store.PanelDue.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var r in due)
+        {
+            if (store.RunningAutomatically(r.Id) || r.SeenThisFire && !store.Failures.ContainsKey(r.Id)) continue;
+            var code = panel.Contains(r.Id) ? store.IsPaused ? "paused" : null : "off";
+            if (code is not null) RecordHeld(r, code);
+        }
+    }
+
+    private void RecordHeld(Reminder r, string code)
+    {
+        var fire = ReminderNotices.Fire(r);
+        if (heldNotices.GetValueOrDefault(fire) == code) return;
+        heldNotices[fire] = code;
+        store.HoldNotice(r, code);
+    }
+
+    private static (NoticeKind Kind, Guid Id, string At) Presentation(AlertItem item) =>
+        (item.Kind, item.ID, ReminderNotices.Seconds(item.Reminder!.FireAt));
+
+    internal bool IsShowing(Reminder r) => visibleHistory.Contains(ReminderNotices.Id(r)) &&
+        presented.Contains((NoticeKind.Reminder, ReminderNotices.Id(r), ReminderNotices.Seconds(r.FireAt)));
+
+    internal void HiddenForHistory() => visibleHistory.Clear();
+
+    internal void HeldByWindows(PopupView view, string code)
+    {
+        HiddenForHistory();
+        foreach (var item in view.Rows.Select(row => row.Item).Append(view.Item).OfType<AlertItem>())
+        {
+            if (item.Kind is not (NoticeKind.Reminder or NoticeKind.Ran) || item.Reminder is not { } r) continue;
+            var key = Presentation(item);
+            if (presented.Contains(key)) windowsHolding[key] = code;
+            else if (item.Kind == NoticeKind.Reminder) RecordHeld(r, code);
+        }
+    }
+
+    private void RecordShowing(HashSet<Guid> ids, DateTimeOffset at)
+    {
+        visibleHistory.Clear();
+        foreach (var item in items)
+        {
+            if (!ids.Contains(item.ID) || item.Kind is not (NoticeKind.Reminder or NoticeKind.Ran) ||
+                item.Reminder is not { } r) continue;
+            visibleHistory.Add(item.ID);
+            var key = Presentation(item);
+            heldNotices.Remove(ReminderNotices.Fire(r));
+            var returned = windowsHolding.Remove(key);
+            if (!presented.Add(key) && !returned) continue;
+            if (item.Kind == NoticeKind.Ran)
+                store.Notice(item.ID, new(at, returned ? NoticeWhat.ShownAgain : NoticeWhat.Shown, NoticeWho.App, "ran"));
+            else if (store.Failures.ContainsKey(r.Id))
+                store.Notice(r, NoticeWhat.Shown, NoticeWho.App, "failed", begin: true);
+            else
+                store.PresentNotice(r, r.SnoozedUntil is not null ? "returned" : r.AppliedRule is not null || r.IsOverdue(at) ? "late" : "due");
+        }
     }
 
     internal Guid ShowNote(string title, string text, string? file = null)
@@ -299,15 +370,30 @@ internal sealed class NotificationPanels(Store store, INotifications output)
         Apply(id, previous);
     }
 
-    internal void EndReminder(Reminder r, EndedBy who, Why why)
+    internal void EndReminder(Reminder r, EndedBy who, Why why, bool exactFire = false)
     {
         var id = ReminderNotices.Id(r);
-        foreach (var item in items.Where(i => i.ID == id && i.Kind is NoticeKind.Reminder or NoticeKind.Ran).ToArray())
+        foreach (var item in items.Where(i => i.ID == id && i.Kind is NoticeKind.Reminder or NoticeKind.Ran &&
+                     (!exactFire || i.Reminder is { } current && ReminderNotices.Fire(current) == ReminderNotices.Fire(r))).ToArray())
             Remove(item, who, why);
     }
 
     private void Remove(AlertItem item, EndedBy who, Why why)
     {
+        if (item.Kind is NoticeKind.Reminder or NoticeKind.Ran)
+        {
+            var key = Presentation(item);
+            visibleHistory.Remove(item.ID);
+            var shown = presented.Remove(key);
+            if (windowsHolding.Remove(key, out var code) && why is Why.Replaced or Why.TimedOut)
+                store.Notice(item.ID, new(store.CurrentTime, NoticeWhat.TimedOut, NoticeWho.App, code));
+            else if (shown && item.Kind == NoticeKind.Ran)
+            {
+                var what = why == Why.Dismissed ? NoticeWhat.Closed : why == Why.Replaced ? NoticeWhat.Replaced : NoticeWhat.Resolved;
+                var actor = who == EndedBy.You ? NoticeWho.You : who == EndedBy.Agent ? NoticeWho.Agent : NoticeWho.App;
+                store.Notice(item.ID, new(store.CurrentTime, what, actor, why == Why.Replaced ? "newer" : null));
+            }
+        }
         waitingSounds.Remove(item.ID);
         waitingAnnouncements.Remove(item.ID);
         items.Remove(item);
