@@ -422,7 +422,7 @@ public sealed class MainWindowsTests
                 var (replacement, fresh) = CurrentEditor();
                 Find<TextBox>(fresh, "Title").Text = "Unsaved title";
                 Assert.True(windows.HasUnsavedEditor);
-                launches.Finish.SetResult((null, ""));
+                launches.Finish.SetResult(new(null));
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
 
                 Assert.DoesNotContain(first.Id, store.Launching);
@@ -442,13 +442,9 @@ public sealed class MainWindowsTests
 
     private sealed class PendingLaunch : IAppLauncher
     {
-        internal TaskCompletionSource<(string?, string)> Finish { get; } = new();
+        internal TaskCompletionSource<LaunchOutcome> Finish { get; } = new();
         public bool IsInstalled(Launcher launcher) => true;
-        public async Task<LaunchOutcome> Launch(Reminder reminder, LaunchRequest request)
-        {
-            var (error, note) = await Finish.Task;
-            return new(error, note);
-        }
+        public Task<LaunchOutcome> Launch(Reminder reminder, LaunchRequest request) => Finish.Task;
     }
 
     [Fact]
