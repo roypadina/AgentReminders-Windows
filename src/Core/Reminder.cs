@@ -38,7 +38,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     internal DateTimeOffset? HandledAt { get; init; }
     internal ValueList<LateRule> LateRules { get; init; } = [];
     internal DateTimeOffset? LastRunAt { get; init; }
-    /// <summary>Set when the last run started early, was still running at this planned time: it was that time's run.</summary>
+    /// <summary>The fire time that already had a run, including a run started early.</summary>
     internal DateTimeOffset? LastRunFor { get; init; }
     /// <summary>Other planned times that already had their run. Only a click runs them again.</summary>
     internal ValueList<DateTimeOffset> RanTimes { get; init; } = [];
@@ -254,7 +254,9 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     {
         if (State(now) != ReminderState.Due) throw Status == ReminderStatus.Scheduled ? Refusal.NotDue() : Refusal.NotScheduled(Status);
         if (until.WholeSecond() <= now) throw Refusal.Invalid("the snooze time is in the past");
-        return this with { SnoozedUntil = until, HandledAt = null };
+        var r = this with { SnoozedUntil = until, HandledAt = null };
+        return Repeating is null && RanTimes.Contains(until.WholeSecond())
+            ? r with { HandledAt = until, LastRunFor = until } : r;
     }
 
     internal Reminder Closed(ReminderStatus status, string by, DateTimeOffset now)
@@ -362,8 +364,15 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
     {
         if (Status == ReminderStatus.Scheduled) throw Refusal.NotClosed();
         var r = ClearAgentMarks() with { Status = ReminderStatus.Scheduled, ClosedAt = null, ClosedBy = "", SnoozedUntil = null };
-        return (ClosedBy == "launch" || LastRunFor == DueAt) && !(HandledAt >= DueAt)
-            ? r with { HandledAt = DueAt, LastRunFor = DueAt } : r;
+        if (ClosedBy != "launch" && !(LastRunFor >= DueAt || LastRunAt >= DueAt || LaunchedAt >= DueAt)) return r;
+        var ranFor = ClosedBy == "launch" ? FireAt : DueAt;
+        if (Repeating is null && ClosedBy == "launch" && SnoozedUntil is not null)
+            r = r with { RanTimes = Ahead(RanTimes.Append(ranFor), null) };
+        return r with
+        {
+            HandledAt = HandledAt >= DueAt ? HandledAt : DueAt,
+            LastRunFor = LastRunFor >= ranFor ? LastRunFor : ranFor,
+        };
     }
 
     internal Reminder Edited(Func<Reminder, Reminder> change, DateTimeOffset? now = null, string? home = null, bool checkUnusedFolder = true,
@@ -411,7 +420,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
             series = series with { Left = series.Left - 1 };
         }
         // A slept-through slot uses a run only if it belongs to this schedule and already ran.
-        foreach (var time in RanTimes.Where(time => time > FireAt && time < latest && time != LastRunFor))
+        foreach (var time in RanTimes.Where(time => time > DueAt && time < latest && time != LastRunFor))
         {
             if (series.Left is not { } left || series.Latest(DueAt.WholeSecond(), time, calendar) != time) continue;
             if (left == 0) { latest = time; break; }
@@ -437,6 +446,13 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
                 old.Status is not (ReminderStatus.Done or ReminderStatus.Expired)) continue;
             reminders[i] = old with { Repeating = null };
             if (series.Left <= 0 || series.Next(old.DueAt, now, calendar) is not { } next) continue;
+            if (series.Left is { } left)
+            {
+                left -= 1 + old.RanTimes.Count(time => time > old.DueAt && time < next &&
+                    series.Latest(old.DueAt, time, calendar) == time);
+                if (left < 0) continue;
+                series = series with { Left = left };
+            }
             var id = NewID(reminders.Select(r => r.Id).ToHashSet(StringComparer.Ordinal));
             successors?.Add(id, old.Id);
             reminders.Add(new Reminder(id, old.Title, next, now, old.CreatedBy)
@@ -445,7 +461,7 @@ internal sealed partial record Reminder(string Id, string Title, DateTimeOffset 
                 Prompt = old.Prompt, CloseWhenDone = old.CloseWhenDone, ConfigDir = old.ConfigDir, Command = old.Command,
                 Auto = old.Auto, LateRules = old.LateRules, Push = old.Push, SessionName = old.SessionName, Subject = old.Subject,
                 OriginSessionID = old.OriginSessionID, OriginCwd = old.OriginCwd, OriginAgent = old.OriginAgent,
-                Repeating = series with { Left = series.Left - 1 }, RanTimes = Ahead(old.RanTimes, now),
+                Repeating = series, RanTimes = Ahead(old.RanTimes, now),
             }.RecallRun());
         }
     }

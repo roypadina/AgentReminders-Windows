@@ -647,8 +647,10 @@ public sealed partial class CLITests : IDisposable
         }
     }
 
-    [Fact]
-    public void DelayedEditRefusesADestinationThatPassedWhileReadingInput()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DelayedEditRefusesADestinationThatPassedWhileReadingInput(bool cron)
     {
         var clock = new Clock();
         var due = clock.Now.Plus(60);
@@ -658,12 +660,13 @@ public sealed partial class CLITests : IDisposable
         store = new(home["reminders.json"]);
         store.Mutate(data => data.Reminders = [original]);
 
-        var result = CLI.Run(["edit", original.Id, "--at", due.Iso(), "--prompt-file", "-"], store, env, clock.Now, stdin: () =>
+        string[] schedule = cron ? ["--cron", "* * * * *"] : ["--at", due.Iso()];
+        var result = CLI.Run(["edit", original.Id, .. schedule, "--prompt-file", "-"], store, env, clock.Now, stdin: () =>
         {
             clock.Now = due.Plus(5);
             new ReminderStore(store.Path, lockWait: TimeSpan.Zero).Mutate(data => data.Reminders = [moved]);
             return Encoding.UTF8.GetBytes("Updated text");
-        }, currentDirectory: home.Path, clock: clock);
+        }, currentDirectory: home.Path, clock: clock, calendar: TimeZoneInfo.Utc);
 
         Assert.Equal(2, result.Status);
         Assert.Contains("time is in the past", result.Error);

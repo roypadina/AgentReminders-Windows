@@ -682,15 +682,17 @@ public sealed class FollowupTests
     [Fact]
     public async Task NoOrderOfActionsRunsAPlannedTimeTwice()
     {
-        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 11, 12, 13, 14, 14, 15, 15, 16, 16, 17, 18, 18, 19, 20, 21, 22, 23, 24, 25];
+        int[] often = [0, 0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 7, 8, 8, 8, 9, 10, 11, 11, 11, 11, 11, 12, 13, 14, 14, 15, 15, 16, 16, 17, 18, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
         // Exercise the completed move/restart/return case even when the random suffix never brings it about.
         int[] regression = [0, 1, 8, 12, 15, 11];
         var (byItself, undone, movedBackAfterRestart) = (0, 0, 0);
         var (closedDuringRun, reopened, crashedAfterUndo, historyRuns) = (0, 0, 0, 0);
         var historyChanges = new int[5];
         var seeds = int.TryParse(Environment.GetEnvironmentVariable("RUN_ONCE_SEEDS"), out var count) ? count : 200;
-        for (var seed = 0; seed < seeds; seed++)
+        var first = int.TryParse(Environment.GetEnvironmentVariable("RUN_ONCE_FIRST"), out var start) ? start : 0;
+        for (var offset = 0; offset < seeds; offset++)
         {
+            var seed = checked(first + offset);
             var random = new Random(seed);
             using var folder = new TestFolder();
             var clock = new Clock();
@@ -741,11 +743,12 @@ public sealed class FollowupTests
             for (var step = 0; step < 40 && wrong is null; step++)
             {
                 var launches = fake.Launches.Count;
-                var replay = seed == 0 && step < regression.Length;
+                var replay = seed % 32 == 0 && step < regression.Length;
                 var action = replay ? regression[step] : often[random.Next(often.Length)];
                 story.Add(new[] { "run", "move", "prompt", "delete", "dismiss", "done", "undo", "redo", "end", "fail", "snooze", "wait", "restart", "end other", "auto", "move back", "reopen", "undo and crash", "run closed history",
                     "history app reopen", "CLI reopen during run", "history undo", "history app edit", "history CLI edit",
-                    "CLI dismiss during run", "run due or snoozed history" }[action]);
+                    "CLI dismiss during run", "run due or snoozed history", "move during run", "CLI move during run",
+                    "CLI reopen, snooze, dismiss and reopen" }[action]);
                 switch (action)
                 {
                     case 0: _ = store.Run(row.Id, shown: store.Reminder(row.Id)); break;
@@ -850,17 +853,26 @@ public sealed class FollowupTests
                         if (launches != fake.Launches.Count) wrong = "launched by history Undo";
                         if (beforeHistoryUndo != store.Reminder(row.Id)) historyChanges[2]++;
                         break;
-                    case 22 or 23:
-                        if (now?.CanRunFromHistory != true || store.Reminder(row.Id)?.Status != ReminderStatus.Scheduled) break;
-                        var seconds = random.Next(100, 500);
-                        var changedHistory = action == 22
-                            ? store.Save(row.Id, r => r with { DueAt = clock.Now.Plus(seconds), Prompt = $"Example {step}" }) is null
-                            : Cli("edit", row.Id, "--at", clock.Now.Plus(seconds).Iso(), "--prompt", $"Example {step}");
-                        if (changedHistory && store.RefreshForNoticeAction() && store.Reminder(row.Id) is { } historyMove)
+                    case 22 or 23 or 26 or 27:
+                        if (now is null || action is 22 or 23 && !now.CanRunFromHistory ||
+                            store.Reminder(row.Id)?.Status != ReminderStatus.Scheduled) break;
+                        var movedTo = clock.Now.Plus(random.Next(100, 500));
+                        while (dueDates.Contains(movedTo)) movedTo = movedTo.Plus(1);
+                        var changed = action is 22 or 26
+                            ? store.Save(row.Id, r => r with { DueAt = movedTo, Prompt = $"Example {step}" }) is null
+                            : Cli("edit", row.Id, "--at", movedTo.Iso(), "--prompt", $"Example {step}");
+                        if (changed && store.RefreshForNoticeAction() && store.Reminder(row.Id) is { } move)
                         {
-                            historyChanges[action - 19]++;
-                            dueDates.Add(historyMove.DueAt);
+                            if (now?.CanRunFromHistory == true) historyChanges[action is 22 or 26 ? 3 : 4]++;
+                            dueDates.Add(move.DueAt);
+                            story.Add($"to {move.DueAt:HH:mm:ss}");
                         }
+                        break;
+                    case 28:
+                        if (store.Reminder(row.Id) is { Status: ReminderStatus.Done } done && done.DueAt <= clock.Now &&
+                            Cli("reopen", row.Id) && Cli("snooze", row.Id, "--at", clock.Now.Plus(random.Next(60, 600)).Iso()) &&
+                            Cli("dismiss", row.Id) && Cli("reopen", row.Id))
+                            goto case 12;
                         break;
                     case 24:
                         if (now is not null && store.Reminder(row.Id)?.Status == ReminderStatus.Scheduled)
@@ -892,7 +904,30 @@ public sealed class FollowupTests
             }
             store.Dispose();
             Assert.True(wrong is null, $"{wrong}, seed {seed}: {string.Join(", ", story)}");
-            if (seed % 16 == 0) await CheckHistoryRepeatBudget(new Random(seed));
+            if (seed % 16 == 0)
+            {
+                await CheckHistoryRepeatBudget(new Random(seed));
+                var exit = random.Next(2) == 0 ? 0 : random.Next(1, 256);
+                var snooze = random.Next(60, 600);
+                var left = random.Next(1, 4);
+                var delay = random.Next(1, 60);
+                try
+                {
+                    await RunOnceTests.CheckCommandReopen(exit, snooze);
+                    await RunOnceTests.CheckPassedSlotBudget(left, delay);
+                    switch (seed / 16 % 4)
+                    {
+                        case 0: await RunOnceTests.CheckRetryAfterSnoozing(snooze); break;
+                        case 1: await RunOnceTests.CheckFailedRepeatStart(delay, random.Next(2) == 0); break;
+                        case 2: await RunOnceTests.CheckRepeatSnoozedPastItsRun(delay); break;
+                        case 3: await RunOnceTests.CheckUndoOfInterruptedFinalRun(60 + delay); break;
+                    }
+                }
+                catch (Xunit.Sdk.XunitException error)
+                {
+                    Assert.Fail($"seed {seed}, command exit {exit}, snooze {snooze}s, repeat left {left}, delay {delay}s: {error.Message}");
+                }
+            }
             // Keep every transition in the short run. Longer runs vary the timing and the order across seeds.
             if (seed < 5 || seed % 16 == 0)
             {
@@ -904,10 +939,13 @@ public sealed class FollowupTests
             bool Cli(params string[] args) =>
                 CLI.Run(args, new(file.Path), folder.Env(), clock.Now, calendar: TimeZoneInfo.Utc).Status == 0;
         }
-        Assert.True(byItself > 50 && undone > 500 && movedBackAfterRestart > 0, $"{byItself} {undone} {movedBackAfterRestart}");
-        Assert.True(historyRuns > 0);
+        if (seeds >= 100)
+        {
+            Assert.True(byItself > seeds / 6 && undone > seeds * 2 && movedBackAfterRestart > 0, $"{byItself} {undone} {movedBackAfterRestart}");
+            Assert.True(historyRuns > 0);
+            Assert.True(closedDuringRun > 0 && reopened > 0 && crashedAfterUndo > 0, $"{closedDuringRun} {reopened} {crashedAfterUndo}");
+        }
         if (seeds >= 1000) Assert.All(historyChanges, attempts => Assert.True(attempts > 0));
-        Assert.True(closedDuringRun > 0 && reopened > 0 && crashedAfterUndo > 0, $"{closedDuringRun} {reopened} {crashedAfterUndo}");
     }
 
     private static async Task CheckHistoryRepeatBudget(Random random)

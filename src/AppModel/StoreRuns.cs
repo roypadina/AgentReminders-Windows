@@ -64,13 +64,17 @@ internal sealed partial class Store
     {
         DropTurns(r.Id);
         var runID = Guid.NewGuid().ToString("D");
+        var retryingClaim = false;
         try
         {
             // Marked on disk before it starts: if the app ends meanwhile, its planned time must not run again by itself.
             // Also without automatic runs: they can be turned on while it runs.
             var token = ReminderStore.ClaimToken(runID, fromClosed: r.CanRunFromHistory);
-            if (File.ClaimPath(r) is { } path && !Files.Claim(path, token) && !(Files.Read(path, TimeSpan.Zero) is { } before && Started(path, before)))
-                Files.Write(path, token); // the interrupted run that is tried again had not started
+            if (File.ClaimPath(r) is { } path && !Files.Claim(path, token))
+            {
+                retryingClaim = Files.Read(path, TimeSpan.Zero) is { } before && Started(path, before);
+                if (!retryingClaim) Files.Write(path, token);
+            }
         }
         catch (Exception error) when (PreferenceProblem(error))
         {
@@ -78,7 +82,7 @@ internal sealed partial class Store
             Sync(handle: false);
             return null;
         }
-        return RunCore(r, startNew, automatic: null, runID: runID, preservePopup: preservePopup);
+        return RunCore(r, startNew, automatic: null, runID: runID, preservePopup: preservePopup, retryingClaim: retryingClaim);
     }
 
     private Reminder? HandleManualFire(Reminder shown, Reminder? pressed, ActionKind kind)
@@ -118,7 +122,7 @@ internal sealed partial class Store
 
     private sealed record RunResult(Reminder Notice, string? Session, DateTimeOffset Start, DateTimeOffset End,
         AutomaticClaim? Automatic, int? Status, string? Failure, LaunchError? Error, string? Output, string? Warning,
-        bool PreservePopup)
+        bool PreservePopup, bool RetryingClaim)
     {
         // A command that started but failed before its fire can still run at that time.
         internal bool CountsForFire => Failure is null || Status is not null && End >= Notice.FireAt;
@@ -157,7 +161,8 @@ internal sealed partial class Store
             ? "This reminder ran, but its result could not be saved. Agent Reminders will try saving it again."
             : "The result could not be saved. Agent Reminders will try saving it again.";
 
-    private async Task<string?> RunCore(Reminder notice, bool startNew, AutomaticClaim? automatic, Action? confirm = null, string? runID = null, bool preservePopup = false)
+    private async Task<string?> RunCore(Reminder notice, bool startNew, AutomaticClaim? automatic, Action? confirm = null, string? runID = null,
+        bool preservePopup = false, bool retryingClaim = false)
     {
         var id = notice.Id;
         var r = notice.Effective;
@@ -251,7 +256,7 @@ internal sealed partial class Store
         }
 
         var result = new RunResult(notice, session, start, clock.Now, automatic, status, failure, planError,
-            log is not null && System.IO.File.Exists(log) ? log : null, warning, preservePopup);
+            log is not null && System.IO.File.Exists(log) ? log : null, warning, preservePopup, retryingClaim);
         pendingResults[id] = result;
         if (result.CountsForFire)
         {
@@ -310,7 +315,7 @@ internal sealed partial class Store
 
     private bool SaveRunResult(RunResult result)
     {
-        var (notice, session, start, end, auto, status, failure, error, log, warning, preservePopup) = result;
+        var (notice, session, start, end, auto, status, failure, error, log, warning, preservePopup, retryingClaim) = result;
         var id = notice.Id;
         var automatic = auto is not null;
         var fromClosed = notice.CanRunFromHistory;
@@ -324,6 +329,8 @@ internal sealed partial class Store
             var i = list.FindIndex(r => r.Id == id);
             if (i < 0) return;
             var current = list[i];
+            if (!fromClosed && current.Repeating is not null && !result.CountsForFire && !RanBefore(result))
+                list[i] = current = ForgetProvisionalRun(current, notice);
             push = current.Push == true;
             var sameFire = SameFire(current, notice);
             changedAction = !sameFire || !SameAction(current, notice);
@@ -333,7 +340,7 @@ internal sealed partial class Store
                 list[i] = outcome = SettleClosedRun(current, result, unchanged: !changedAction);
                 return;
             }
-            if (sameFire && current.Status != ReminderStatus.Scheduled && start < notice.FireAt && failure is null)
+            if (sameFire && current.Status != ReminderStatus.Scheduled && result.CountsForFire)
                 list[i] = current = MarkRun(current);
             if (changedAction)
             {
@@ -343,7 +350,8 @@ internal sealed partial class Store
                 if (result.CountsForFire && !sameFire && current.DueAt == notice.DueAt)
                 {
                     // Reopen can clear the snooze of a command that was already running for this time.
-                    if (current.FireAt == current.DueAt) list[i] = MarkRun(current);
+                    if (current.FireAt == current.DueAt)
+                        list[i] = MarkRun(current) with { LastRunFor = notice.FireAt };
                     else if (notice.FireAt == notice.DueAt) list[i] = current with { LastRunFor = notice.FireAt };
                 }
                 if (current.Status == ReminderStatus.Scheduled && sameFire)
@@ -362,6 +370,7 @@ internal sealed partial class Store
                 after = current.RanCommand(exit, start, end.WholeSecond(), beforeLaunch: notice);
             else if (failure is null && stillScheduled)
                 after = current.Launched(session, end.WholeSecond(), automatic, beforeLaunch: notice);
+            if (stillScheduled && failure is null && after.Status == ReminderStatus.Done) after = MarkRun(after);
             // Started early and still running when it came due: that was its run, also when it failed.
             if (after.NeedsHandling(end)) after = after with { HandledAt = after.FireAt };
             list[i] = outcome = after;
@@ -372,8 +381,10 @@ internal sealed partial class Store
 
         pendingResults.Remove(id);
         EndRun(id);
-        if (interrupted.Remove(id, out var old)) ReleaseTimes(old);
-        ReleaseClaim(notice);
+        // A retry that failed to start leaves the earlier run's claim as evidence.
+        if (interrupted.Remove(id, out var old) && !result.CountsForFire && old.LastRunFor != old.DueAt) ReleaseTimes(old);
+        if (result.CountsForFire) ReleaseTimes(notice);
+        else if (!retryingClaim) ReleaseClaim(notice);
         if (disposed) return true;
         if (pendingNotes.Remove(id, out var note)) Panels.ClearNote(note);
 
@@ -420,9 +431,7 @@ internal sealed partial class Store
         }
 
         var sameTime = current.DueAt == notice.DueAt;
-        var alreadyRan = notice.LastRunFor >= notice.DueAt || notice.LastRunAt >= notice.DueAt ||
-            notice.RanTimes.Contains(notice.DueAt);
-        var counts = result.CountsForFire || alreadyRan;
+        var counts = result.CountsForFire || RanBefore(result);
         if (counts)
         {
             current = current.RememberRun(notice, now: null, claimed: true);
@@ -436,15 +445,7 @@ internal sealed partial class Store
                     : current with { Repeating = null, HandledAt = current.FireAt };
             }
         }
-        else if (current.RanTimes.Contains(notice.DueAt))
-        {
-            // An edit can remember a claim before its result is known.
-            current = current with
-            {
-                RanTimes = current.RanTimes.RemoveAll(time => time == notice.DueAt),
-                LastRunFor = sameTime && current.LastRunFor == notice.DueAt ? null : current.LastRunFor,
-            };
-        }
+        else current = ForgetProvisionalRun(current, notice);
 
         if (!sameTime)
         {
@@ -461,6 +462,22 @@ internal sealed partial class Store
         return deferredAt is { } at && at > (notice.HandledAt ?? notice.FireAt) && current.NeedsRoll(at, Calendar)
             ? RollRestored(current, at) : current;
     }
+
+    private bool RanBefore(RunResult result)
+    {
+        var r = result.Notice;
+        return r.LastRunFor >= r.DueAt || r.LastRunAt >= r.DueAt || r.LaunchedAt >= r.DueAt ||
+            r.RanTimes.Contains(r.DueAt) || result.RetryingClaim ||
+            startedInterruptions.Contains((r.Id, r.DueAt));
+    }
+
+    // Moving a reminder can remember the claim before the launcher's result is known.
+    private static Reminder ForgetProvisionalRun(Reminder current, Reminder notice) =>
+        current.RanTimes.Contains(notice.DueAt) ? current with
+        {
+            RanTimes = current.RanTimes.RemoveAll(time => time == notice.DueAt),
+            LastRunFor = current.DueAt == notice.DueAt && current.LastRunFor == notice.DueAt ? null : current.LastRunFor,
+        } : current;
 
     private static Reminder RememberClosedRun(Reminder r) =>
         (r with

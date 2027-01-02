@@ -391,10 +391,16 @@ internal sealed partial class Store : IDisposable
                     return;
                 }
                 var restoring = successors is { Count: > 0 } ? new(records, StringComparer.Ordinal) : records;
-                foreach (var child in list)
-                    if (successors?.TryGetValue(child.Id, out var parentID) == true &&
-                        records.TryGetValue(child.Id, out var back) && back is null && restoring.GetValueOrDefault(parentID) is { } parent)
-                        restoring[parentID] = parent.KeepingRunTimes(child).RememberRun(child, now: null);
+                if (successors is not null)
+                    foreach (var (childID, parentID) in successors)
+                    {
+                        if (!records.TryGetValue(childID, out var back)) continue;
+                        if (back is null && restoring.GetValueOrDefault(parentID) is { } parent &&
+                            list.Find(r => r.Id == childID) is { } child)
+                            restoring[parentID] = parent.KeepingRunTimes(child).RememberRun(child, now: null);
+                        else if (back is not null && list.Find(r => r.Id == parentID) is { } before)
+                            restoring[childID] = back.KeepingRunTimes(before).RecallRun();
+                    }
                 opposite = global::AgentReminders.Reminder.Swap(list, restoring, keepRunState: false);
                 for (var i = 0; i < list.Count; i++)
                 {
@@ -472,16 +478,19 @@ internal sealed partial class Store : IDisposable
         if (active?.CanRunFromHistory == true) return DeferClosedRoll(r, at);
         bool Ran() => r.LastRunFor == r.FireAt || ran.Contains(RunFire(r));
         // An in-flight run may still fail to start. Its result will decide what counts.
-        if (r.Status != ReminderStatus.Scheduled || sameFireRunning && SameAction(active!, r)) return r;
+        if (r.Status != ReminderStatus.Scheduled) return ran.Contains(RunFire(r)) ? MarkRun(r) : r;
+        if (sameFireRunning && SameAction(active!, r)) return r;
         if (Ran()) r = MarkRun(r); // the count matters if it rolls below
         // A running automatic action still occupies its queue entry until its result.
         var waiting = !sameFireRunning && WaitingForTurn(r);
-        if (current?.Status == ReminderStatus.Scheduled && SameFire(current, r) && SameAction(current, r) ||
+        if (current?.Status == ReminderStatus.Scheduled && current.Auto == r.Auto && SameFire(current, r) && SameAction(current, r) ||
             waiting && !Ran()) return r;
         if (r.NeedsRoll(at, Calendar))
         {
             // The run result counts against this slot before the restored action rolls.
             if (sameFireRunning) return r with { HandledAt = at };
+            if (!(r.LastRunFor >= r.DueAt) && active?.DueAt != r.DueAt && HasStartedClaim(r))
+                r = r with { LastRunFor = r.DueAt };
             r = r.Roll(at, Calendar);
         }
         if (Ran())
@@ -578,7 +587,7 @@ internal sealed partial class Store : IDisposable
     public void Dispose()
     {
         disposed = true;
-        ReleaseTimes(setAside.Where(old => Reminder(old.Id) is not { Status: ReminderStatus.Scheduled } r || r.DueAt != old.DueAt));
+        if (started && AppMode == Mode.App) RemoveOrphanClaims();
         watch?.Dispose();
         timers.Tick(TimeSpan.FromSeconds(30), null);
         timers.Next(null, null);
