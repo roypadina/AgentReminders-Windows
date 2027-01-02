@@ -141,7 +141,7 @@ internal sealed class MainView : DockPanel
         var body = new Grid { Children = { List, empty } };
         remindersPage = Fill(body, top: notice);
         var page = Fill(new Grid { Children = { remindersPage, historyHost } }, top: toolbar);
-        var columns = new PDColumns("Reminders", [new(sidebar, 132, 165, "Sidebar width"), new(page, 365, 615, "Reminders width")]);
+        var columns = new PDColumns("Reminders", [new(sidebar, 132, 208, "Sidebar width"), new(page, 365, 572, "Reminders width")]);
         AddDocked(commands.Menu, Dock.Top);
         Children.Add(columns);
         SetResourceReference(BackgroundProperty, PDColor.Window);
